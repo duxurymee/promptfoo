@@ -1,7 +1,3 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { getDb } from '../../../src/database/index';
 import { localAuthOwnerTable, localAuthSessionsTable } from '../../../src/database/tables';
@@ -50,12 +46,7 @@ describe('LocalAuthService', () => {
     expect(firstOwner?.passwordHash).toMatch(/^scrypt\$v1\$/);
     expect(firstOwner?.passwordHash).not.toContain(OWNER.password);
 
-    await service.initialize({
-      authRequired: true,
-      authDisabled: false,
-      username: OWNER.username,
-      password: 'a completely different password',
-    });
+    await service.initialize({ authRequired: true, authDisabled: false });
 
     const restartedOwner = await db.select().from(localAuthOwnerTable).get();
     expect(restartedOwner?.passwordHash).toBe(firstOwner?.passwordHash);
@@ -78,11 +69,7 @@ describe('LocalAuthService', () => {
     );
   });
 
-  it('fails closed when required bootstrap credentials are missing or weak', async () => {
-    await expect(service.initialize({ authRequired: true, authDisabled: false })).rejects.toThrow(
-      /bootstrap credentials/i,
-    );
-
+  it('rejects an explicitly supplied password that is too short', async () => {
     await expect(
       service.initialize({
         authRequired: true,
@@ -93,25 +80,28 @@ describe('LocalAuthService', () => {
     ).rejects.toThrow(/16 characters/i);
   });
 
-  it('initializes from a mounted password file and prefers it over the environment fallback', async () => {
-    const configDirectory = mkdtempSync(join(tmpdir(), 'promptfoo-auth-bootstrap-'));
-    const passwordFile = join(configDirectory, 'initial-password');
-    const filePassword = 'the initial password from a mounted secret';
-    writeFileSync(passwordFile, `${filePassword}\n`, { mode: 0o600 });
+  it('seeds the built-in owner hash when auth is required without bootstrap credentials', async () => {
     const restoreEnv = mockProcessEnv({
       PROMPTFOO_AUTH_REQUIRED: 'true',
       PROMPTFOO_AUTH_DISABLE: undefined,
-      PROMPTFOO_AUTH_INITIAL_USERNAME: OWNER.username,
-      PROMPTFOO_AUTH_INITIAL_PASSWORD: 'ignored fallback secret value',
-      PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE: passwordFile,
+      PROMPTFOO_AUTH_INITIAL_USERNAME: undefined,
+      PROMPTFOO_AUTH_INITIAL_PASSWORD: 'ignored environment password',
+      PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE: '/missing/bootstrap-password',
     });
 
     try {
-      await expect(service.initialize()).resolves.toBe(true);
-      expect((await service.login(OWNER.username, filePassword, 'web')).status).toBe('success');
+      await expect(new LocalAuthService().initialize()).resolves.toBe(true);
+
+      const owners = await (await getDb()).select().from(localAuthOwnerTable);
+      expect(owners).toHaveLength(1);
+      expect(owners[0]).toMatchObject({
+        id: 'owner',
+        username: 'owner',
+        passwordHash:
+          'scrypt$v1$32768$8$1$TILIMNa5bEyjxG4uCt6xKw$Ks6LhZJREpMmYXf1R58-4t88zMv0-uL4nEzJY2BmmgOeeJaJsOiZl2Wm-gJKT65QfdnOgEQs-mWJAM8MD9YGbA',
+      });
     } finally {
       restoreEnv();
-      rmSync(configDirectory, { recursive: true, force: true });
     }
   });
 

@@ -3,7 +3,7 @@
 **Date:** 2026-11-30
 **Status:** Complete
 **Goal:** Provision one deployment-owned user in the application database, require a password session for the Web UI and its business APIs, and add a local-instance CLI login gate while keeping CLI work local and preserving Promptfoo Cloud API-key login.
-**Architecture:** Drizzle-backed owner and revocable session records; shared server authentication service; explicit local auth endpoints and default-deny protection for application APIs and Socket.IO; React session guard; Commander pre-action gate with a separate local-auth command group; deployment secrets initialize the owner idempotently.
+**Architecture:** Drizzle-backed owner and revocable session records; shared server authentication service; explicit local auth endpoints and default-deny protection for application APIs and Socket.IO; React session guard; Commander pre-action gate with a separate local-auth command group; a fixed salted hash initializes the owner idempotently.
 **Tech Stack:** TypeScript, Express 5, Socket.IO, Drizzle/libSQL, SQLite, React 19, React Router, Commander, Vitest, Docker, Helm.
 **Approved spec:** `docs/superpowers/specs/2026-11-30-single-user-web-cli-auth-design.md`
 
@@ -12,12 +12,12 @@
 - Implement only the approved Web UI, server API/session enforcement, Socket.IO, and CLI scope. Do not claim to cover HTTP/stdio MCP, direct library imports, or the separate GitHub Action.
 - Preserve Promptfoo Cloud API-key semantics as a distinct capability, but require the local owner session for Cloud configuration pages and mutations when local auth is enabled. The local CLI login must not turn evals or other CLI work into remote jobs.
 - With no configured local auth instance, preserve ordinary local CLI use. With local auth required, fail closed before protected CLI actions; keep help/version and `auth local` recovery actions available.
-- Bootstrap exactly one user from deployment credentials. Never log credentials or tokens, store only a versioned salted password hash and hashes of random session tokens, and never silently replace an existing password when environment secrets change.
+- Bootstrap exactly one user from the built-in fixed salted password hash. Never log credentials or tokens, store only a versioned salted password hash and hashes of random session tokens, and never silently replace an existing password on restart.
 - Preserve authentication after owner initialization even when bootstrap variables disappear. Only the explicit `PROMPTFOO_AUTH_DISABLE` break-glass setting disables it.
 - Enforce minimum password length 16, asynchronous `scrypt`, timing-safe password comparison, a maximum of four concurrent password derivations, web idle/absolute expiry of 12 hours/7 days, and CLI absolute expiry of 30 days.
 - Implement the user-approved login-specific consecutive-failure lockout in the auth service: after five failures, 60 seconds; double on each subsequent lockout to a 15-minute cap; successful login resets it. Do not add generic route-throttling middleware.
 - Require HTTPS for remote web/CLI login; permit HTTP only on loopback. Trust forwarded HTTPS headers only when an explicit trusted-proxy configuration is present. Retain CSRF protection for cookie-authenticated writes.
-- Keep database state on Promptfoo's existing persistent data directory and Helm PVC. Do not put a password directly into Helm values or the Docker image.
+- Keep database state on Promptfoo's existing persistent data directory and Helm PVC. Do not put plaintext passwords into Helm values or the Docker image; the approved fixed scrypt hash is stored in server code.
 - Follow repository instructions for the database migration generator, architecture layers, OpenAPI generation, formatting, and focused tests. Never touch the user's `~/.promptfoo/promptfoo.db` or clear caches.
 
 ## Review focus
@@ -28,8 +28,8 @@
 - Verify cookies and CLI tokens are audience-separated, only hashes are stored server-side, logout revokes sessions, and password reset revokes all sessions.
 - Verify lockout state survives requests/restarts against persistent DB state and does not reveal whether a username exists.
 - Verify Commander gates command actions before protected work begins while allowing only the intended recovery/help actions.
-- Verify bootstrap failure is fail-closed for a fresh auth-required database, and changed bootstrap secrets do not reset an initialized owner.
-- Verify Docker/Helm docs require secret references and persistent storage, with no documented default password.
+- Verify a fresh auth-required database receives the built-in hash and later starts do not reset an initialized owner.
+- Verify Docker/Helm docs describe the built-in bootstrap credential and persistent storage without requiring password Secret references.
 
 ## Task 1: Add auth persistence, cryptographic primitives, bootstrap, and lockout
 
@@ -43,10 +43,10 @@
 
 **Steps**
 
-1. Write failing service tests for fresh bootstrap, idempotent bootstrap, missing/weak credentials, password change not applied on restart, correct/incorrect password, generic unknown-user failure, five-failure lockout schedule/cap/reset, concurrent scrypt cap, web idle/absolute expiry, CLI absolute expiry/audience separation, hashed-token persistence, logout revocation, and password reset revoking every session.
+1. Write failing service tests for fresh fixed-hash bootstrap, idempotent bootstrap, explicit weak-password rejection, password change not applied on restart, correct/incorrect password, generic unknown-user failure, five-failure lockout schedule/cap/reset, concurrent scrypt cap, web idle/absolute expiry, CLI absolute expiry/audience separation, hashed-token persistence, logout revocation, and password reset revoking every session.
 2. Add the schema and generated migration; test schema creation against an isolated in-memory/test database.
 3. Implement versioned async `scrypt` hashing and timing-safe verification, random opaque token creation with SHA-256 token hashes, and DB-backed lockout/session operations.
-4. Implement idempotent owner bootstrap from `PROMPTFOO_AUTH_INITIAL_USERNAME` plus `PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE` (preferred) or `PROMPTFOO_AUTH_INITIAL_PASSWORD` (fallback), requiring a 16-character password on a fresh auth-required deployment.
+4. Implement idempotent owner bootstrap from a fixed versioned scrypt hash when auth is required and no owner exists; default the initial username to `owner`.
 5. Implement the four-derivation semaphore and DB-persisted exponential lockout; keep failure responses indistinguishable for absent and incorrect usernames.
 6. Run focused service tests and migration/schema checks before connecting HTTP routes.
 
@@ -77,15 +77,15 @@
 
 - Modify `src/server/index.ts` (or the actual startup owner discovered during implementation) so migrations complete before idempotent auth bootstrap and listening.
 - Modify `Dockerfile` only if runtime configuration needs a documented default; never bake credential values into it.
-- Modify `helm/chart/promptfoo/values.yaml` and `helm/chart/promptfoo/templates/deployment.yaml` to enable auth and reference an existing Kubernetes Secret via `secretKeyRef` for username/password.
-- Modify `site/docs/usage/self-hosting.md` with Docker and Helm deployment steps, secret-file/env options, HTTPS/trusted-proxy setup, persistent storage, initial bootstrap behavior, and host-local password reset recovery.
+- Modify `helm/chart/promptfoo/values.yaml` and `helm/chart/promptfoo/templates/deployment.yaml` to enable auth without password Secret references.
+- Modify `site/docs/usage/self-hosting.md` with Docker and Helm deployment steps, built-in initial owner behavior, HTTPS/trusted-proxy setup, persistent storage, and host-local password reset recovery.
 - Add or update Helm template assertions/tests if a chart test convention exists; otherwise record `helm template` as a verification command.
 
 **Steps**
 
-1. Add tests around startup configuration: fresh auth-required DB without complete credentials fails before listening; a valid secret initializes the account; later restarts remain auth-enabled without bootstrap variables; `PROMPTFOO_AUTH_DISABLE` is an explicit bypass.
+1. Add tests around startup configuration: a fresh auth-required DB is seeded before listening without password environment variables; later restarts remain auth-enabled; `PROMPTFOO_AUTH_DISABLE` is an explicit bypass.
 2. Wire initialization after migrations and before the server accepts traffic. Do not make default local development auth-required unless `PROMPTFOO_AUTH_REQUIRED` is set or an owner already exists.
-3. Add chart settings that reference an existing Kubernetes Secret; do not add literal password values to `values.yaml`.
+3. Keep chart auth enabled by default, set the optional initial username, and do not add literal password values to `values.yaml`.
 4. Document local loopback HTTP and remote HTTPS requirements and instruct operators to keep the existing PVC mounted.
 5. Validate Helm rendering and focused startup tests.
 

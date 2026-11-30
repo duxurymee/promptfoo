@@ -1,5 +1,4 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 
 import { and, eq } from 'drizzle-orm';
 import { getDb } from '../../database/index';
@@ -13,6 +12,9 @@ const SCRYPT_PARALLELIZATION = 1;
 const SCRYPT_KEY_LENGTH = 64;
 const SCRYPT_MAX_MEMORY = 64 * 1024 * 1024;
 const SALT_LENGTH = 16;
+const INITIAL_OWNER_USERNAME = 'owner';
+const INITIAL_OWNER_PASSWORD_HASH =
+  'scrypt$v1$32768$8$1$TILIMNa5bEyjxG4uCt6xKw$Ks6LhZJREpMmYXf1R58-4t88zMv0-uL4nEzJY2BmmgOeeJaJsOiZl2Wm-gJKT65QfdnOgEQs-mWJAM8MD9YGbA';
 const SESSION_TOKEN_LENGTH = 32;
 const WEB_IDLE_TIMEOUT_MS = 12 * 60 * 60 * 1000;
 const WEB_ABSOLUTE_TIMEOUT_MS = 7 * 24 * 60 * 60 * 1000;
@@ -28,8 +30,8 @@ export type LocalAuthStartupOptions = {
   authRequired: boolean;
   authDisabled: boolean;
   username?: string;
+  // Explicit password injection is used by service-level tests; startup reads only the fixed hash.
   password?: string;
-  passwordFile?: string;
 };
 
 export type LocalAuthSessionResult = {
@@ -118,20 +120,7 @@ function readEnvironmentOptions(): LocalAuthStartupOptions {
     authRequired: parseEnvBool(process.env.PROMPTFOO_AUTH_REQUIRED, false),
     authDisabled: parseEnvBool(process.env.PROMPTFOO_AUTH_DISABLE, false),
     username: process.env.PROMPTFOO_AUTH_INITIAL_USERNAME,
-    password: process.env.PROMPTFOO_AUTH_INITIAL_PASSWORD,
-    passwordFile: process.env.PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE,
   };
-}
-
-function readBootstrapPassword(options: LocalAuthStartupOptions): string | undefined {
-  if (options.passwordFile) {
-    try {
-      return readFileSync(options.passwordFile, 'utf8').replace(/\r?\n$/, '');
-    } catch {
-      throw new Error('Unable to read the local authentication bootstrap password file');
-    }
-  }
-  return options.password;
 }
 
 function validateStrongPassword(password: string): void {
@@ -241,14 +230,12 @@ export class LocalAuthService {
       return false;
     }
 
-    const username = options.username?.trim();
-    const password = readBootstrapPassword(options);
-    if (!username || password === undefined) {
-      throw new Error('Local authentication is required, but bootstrap credentials are missing');
+    const username = options.username?.trim() || INITIAL_OWNER_USERNAME;
+    let passwordHash = INITIAL_OWNER_PASSWORD_HASH;
+    if (options.password !== undefined) {
+      validateStrongPassword(options.password);
+      passwordHash = await this.createPasswordHash(options.password);
     }
-    validateStrongPassword(password);
-
-    const passwordHash = await this.createPasswordHash(password);
     const now = this.now();
     try {
       await db.insert(localAuthOwnerTable).values({

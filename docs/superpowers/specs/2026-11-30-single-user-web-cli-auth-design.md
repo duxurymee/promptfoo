@@ -7,22 +7,23 @@
 
 Add a deployment-provisioned, single-owner account for a self-hosted Promptfoo
 instance. The owner signs into the Web UI or CLI with the same username and
-password. The credential is initialized in the instance database during
-deployment; it is never stored as plaintext. The current Promptfoo Cloud API
+password. The credential is initialized in the instance database on the first
+auth-enabled startup; the database stores only a fixed salted password hash,
+never plaintext. The current Promptfoo Cloud API
 Key login remains a separate capability.
 
 ## Goals
 
-- Provision exactly one owner account from deployment secrets into the local
-  SQLite/libSQL database.
+- Provision exactly one owner account from a built-in fixed password hash into
+  the local SQLite/libSQL database.
 - Give the Web UI a real password login and persistent server-validated session.
 - Require that session for business APIs and Socket.IO used by the Web UI.
 - Add a CLI login flow for the same account and require authentication before
   protected CLI commands run.
 - Keep CLI command execution local; authentication adds an identity check and
   does not turn evals into remote jobs.
-- Keep fresh deployments fail-closed when authentication is required but valid
-  bootstrap credentials are absent.
+- Seed the owner automatically on the first auth-enabled startup, before the
+  server begins listening.
 - Preserve the current Cloud API Key flow and ordinary unauthenticated local
   eval usage when local-instance authentication is not enabled.
 
@@ -84,25 +85,21 @@ itself.
   The owner record stores a username and a versioned password hash; session
   records store only hashes of random opaque tokens, expiry, creation time, and
   revocation state.
-- When authentication is enabled, startup runs migrations and then provisions
-  the owner from deployment credentials only if no owner exists. Use a minimum
-  16-character password and Node's asynchronous `scrypt` with a random salt and
-  versioned cost parameters. Compare derived values with a timing-safe compare.
-- Prefer a mounted secret file for the initial password, with an environment
-  variable fallback for environments that cannot mount secrets. Never log the
-  password, hash, or raw session token.
-- Seeding is idempotent. Changing deployment secrets does not silently replace
-  an existing database password; password rotation is a separate explicit
-  operation. Missing or incomplete credentials on a fresh auth-required
-  deployment is a startup error, not a default account.
-- Once an owner exists, authentication remains enabled even if the bootstrap
-  environment variables are later omitted. A deliberate `PROMPTFOO_AUTH_DISABLE`
+- When authentication is enabled, startup runs migrations and then inserts the
+  built-in `owner` account if no owner exists. The source contains only a
+  versioned salted scrypt hash for the fixed initial password. Compare derived
+  values with a timing-safe compare.
+- Seeding is idempotent. The built-in hash never replaces an existing database
+  password; password rotation is a separate explicit operation. The fixed
+  bootstrap credential is shared across fresh installs and should be rotated
+  before exposing a new instance remotely.
+- Once an owner exists, authentication remains enabled even if bootstrap
+  configuration is later omitted. A deliberate `PROMPTFOO_AUTH_DISABLE`
   break-glass setting is required to turn it off; ordinary restarts and logout
   cannot silently restore anonymous access.
-- Docker exposes the auth-required setting and secret inputs. The Helm chart
-  references an existing Kubernetes Secret rather than embedding a password in
-  chart values. Database and session state stay on the existing persistent
-  volume.
+- Docker and Helm expose the auth-required setting and optional initial owner
+  name. No password secret is required; database and session state stay on the
+  existing persistent volume.
 
 ### Web login and protected server
 

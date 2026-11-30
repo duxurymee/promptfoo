@@ -48,10 +48,7 @@ domainName: 'promptfoo.example.com'
 auth:
   required: true
   disable: false
-  bootstrapSecret:
-    name: promptfoo-auth
-    usernameKey: username
-    passwordKey: password
+  initialUsername: owner
   # Set to the exact TLS-terminating proxy IP/CIDR when the app receives HTTPS via HTTP.
   trustedProxy: ''
 

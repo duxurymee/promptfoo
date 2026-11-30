@@ -76,8 +76,6 @@ type EnvVars = {
   PROMPTFOO_AUTH_REQUIRED?: boolean;
   PROMPTFOO_AUTH_DISABLE?: boolean;
   PROMPTFOO_AUTH_INITIAL_USERNAME?: string;
-  PROMPTFOO_AUTH_INITIAL_PASSWORD?: string;
-  PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE?: string;
   PROMPTFOO_TRUSTED_PROXY?: string;
   /**
    * Disables dynamic inline JavaScript execution in transforms and assertions.

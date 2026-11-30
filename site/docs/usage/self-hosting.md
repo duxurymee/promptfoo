@@ -66,29 +66,20 @@ docker pull ghcr.io/promptfoo/promptfoo:latest
 
 ### 2. Run the Container
 
-Create a strong bootstrap password in a file that the container's `promptfoo` user can read. Keep this file outside the data directory:
-
-```bash
-umask 077
-openssl rand -base64 32 | tr -d '\n' > ./promptfoo-auth-password
-```
-
-Run the container with the password file mounted read-only and a persistent data directory:
+Run the container with a persistent data directory:
 
 ```bash
 docker run -d \
   --name promptfoo_container \
   --network host \
   -v /path/to/local_promptfoo:/home/promptfoo/.promptfoo \
-  --mount type=bind,src="$PWD/promptfoo-auth-password",dst=/run/secrets/promptfoo-auth-password,readonly \
   -e PROMPTFOO_AUTH_REQUIRED=true \
   -e PROMPTFOO_AUTH_INITIAL_USERNAME=owner \
-  -e PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE=/run/secrets/promptfoo-auth-password \
   -e OPENAI_API_KEY=sk-abc123 \
   ghcr.io/promptfoo/promptfoo:latest
 ```
 
-The password must be at least 16 characters. On Linux, set the mounted file's owner and permissions so only the container process can read it. `PROMPTFOO_AUTH_INITIAL_PASSWORD` is also supported for secret-manager environments, but the password-file option is preferred. The owner is created once in the persistent database; changing the bootstrap secret later does not change the stored password.
+When authentication is enabled and the database has no owner, startup creates the `owner` account using the built-in versioned password hash. No bootstrap password Secret is needed. The fixed initial password is shared out-of-band with the instance operator. Initialization runs once: later restarts do not reset an existing owner's password. Use `promptfoo auth local reset-password` inside the container to set a new password; this revokes all active sessions.
 
 The `--network host` example is for local testing on Linux: it lets the server see local browser connections as loopback. Docker Desktop does not provide the same host-network behavior by default. For Docker Desktop or a bridged deployment, put an HTTPS reverse proxy in front of the container, have it set `X-Forwarded-Proto: https`, and set `PROMPTFOO_TRUSTED_PROXY` to the proxy's exact IP address or CIDR.
 
@@ -112,7 +103,7 @@ For managing multi-container setups or defining configurations declaratively, us
 
 ### 1. Create `docker-compose.yml`
 
-Create a `docker-compose.yml` file in your project directory. Reuse the password file created in Method 1 and make sure the container user can read it:
+Create a `docker-compose.yml` file in your project directory:
 
 ```yaml title="docker-compose.yml"
 version: '3.8'
@@ -125,12 +116,9 @@ services:
       # Map host directory to container data directory for persistence
       # Create ./promptfoo_data on your host first!
       - ./promptfoo_data:/home/promptfoo/.promptfoo
-      # Keep the bootstrap password outside the persistent app data volume.
-      - ./promptfoo-auth-password:/run/secrets/promptfoo-auth-password:ro
     environment:
       - PROMPTFOO_AUTH_REQUIRED=true
       - PROMPTFOO_AUTH_INITIAL_USERNAME=owner
-      - PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE=/run/secrets/promptfoo-auth-password
       # Set this to the exact reverse proxy IP/CIDR when HTTPS terminates before the app.
       # - PROMPTFOO_TRUSTED_PROXY=10.0.0.10
       # Optional: Adjust chunk size for large evals (See Troubleshooting)
@@ -211,25 +199,15 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
    cd promptfoo
    ```
 
-2. **Create the bootstrap Secret:**
+2. **Authentication bootstrap:**
 
-   Create a strong password file with at least 16 characters, then store it in a Kubernetes Secret:
-
-   ```bash
-   umask 077
-   openssl rand -base64 32 | tr -d '\n' > ./promptfoo-auth-password
-   kubectl create secret generic promptfoo-auth \
-     --from-literal=username=owner \
-     --from-file=password=./promptfoo-auth-password
-   ```
-
-   The chart's default configuration requires local authentication and refuses to render until `auth.bootstrapSecret.name` references an existing Secret. It reads username and password through `secretKeyRef`; credentials do not belong in Helm values or command-line `--set` arguments.
+   The chart enables local authentication by default. On an empty database, startup creates the `owner` account with the built-in password hash, so no bootstrap Kubernetes Secret is required. The fixed initial password is shared out-of-band with the instance operator; change it after installation with `promptfoo auth local reset-password` in the application container.
 
 ### Configuration
 
 The Helm chart uses PersistentVolumeClaims (PVCs) for data persistence. By default, it creates a PVC named `promptfoo` requesting 1Gi of storage using the default StorageClass.
 
-Customize the installation using a `values.yaml` file or `--set` flags. The default Secret name is `promptfoo-auth`; set `auth.bootstrapSecret.name` if you choose another name.
+Customize the installation using a `values.yaml` file or `--set` flags. Set `auth.initialUsername` if you want a different owner name.
 
 **Example (`my-values.yaml`):**
 
@@ -240,10 +218,7 @@ image:
 auth:
   required: true
   disable: false
-  bootstrapSecret:
-    name: promptfoo-auth
-    usernameKey: username
-    passwordKey: password
+  initialUsername: owner
   # Exact TLS-terminating proxy IP/CIDR; omit when the app itself serves HTTPS.
   trustedProxy: ''
 
@@ -283,8 +258,7 @@ For remote access, expose the service through HTTPS. If TLS terminates at an ing
 Or use `--set` for quick changes:
 
 ```bash
-# Ensure you are in the root of the cloned promptfoo repository. Authentication
-# still requires auth.bootstrapSecret.name in a values file.
+# Ensure you are in the root of the cloned promptfoo repository.
 helm install my-promptfoo ./helm/chart/promptfoo \
   --set image.tag=0.109.1 \
   --set service.type=NodePort
@@ -296,7 +270,7 @@ Refer to the [chart's `values.yaml`](https://github.com/promptfoo/promptfoo/blob
 
 Ensure your Kubernetes cluster has a default StorageClass configured, or explicitly specify a `storageClassName` in your values that supports `ReadWriteOnce` access mode for the PVC.
 
-The initial owner and active sessions are stored in this persistent database. Keep the PVC mounted across restarts. Rotating the Kubernetes Secret after the first initialization does not change the owner password; use `promptfoo auth local reset-password` on the host/container with access to the same database to recover the account. Set `auth.disable: true` only as an explicit break-glass option.
+The initial owner and active sessions are stored in this persistent database. Keep the PVC mounted across restarts. The built-in password hash is only used when the owner row is absent; later image updates do not change an existing password. Use `promptfoo auth local reset-password` in the container to change or recover the owner password. Set `auth.disable: true` only as an explicit break-glass option.
 
 ## Alternative: Building from Source
 
