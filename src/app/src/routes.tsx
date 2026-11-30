@@ -39,8 +39,8 @@ export function createAppRoutes() {
   return createRoutesFromElements(
     <>
       <Route path="/login" element={<LoginPage />} />
-      <Route path="/cloud-login" element={<CloudLoginPage />} />
       <Route element={<AuthGuard />}>
+        <Route path="/cloud-login" element={<CloudLoginPage />} />
         {import.meta.env.VITE_PROMPTFOO_LAUNCHER && (
           <Route path="/launcher" element={<LauncherPage />} />
         )}

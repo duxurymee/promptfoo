@@ -2,6 +2,8 @@ import useApiConfig from '@app/stores/apiConfig';
 import type { GetUserIdResponse, GetUserResponse } from '@promptfoo/contracts';
 import type { UpdateEvalAuthorResponse } from '@promptfoo/types/api/eval';
 
+export const LOCAL_AUTH_UNAUTHORIZED_EVENT = 'promptfoo:local-auth-unauthorized';
+
 export function getApiBaseUrl(apiBaseUrl = useApiConfig.getState().apiBaseUrl): string {
   if (apiBaseUrl) {
     return apiBaseUrl.replace(/\/$/, '');
@@ -15,7 +17,16 @@ export async function callApi(
   options: RequestInit = {},
   apiBaseUrl = getApiBaseUrl(),
 ): Promise<Response> {
-  return fetch(`${apiBaseUrl}/api${path}`, options);
+  const response = await fetch(`${apiBaseUrl}/api${path}`, options);
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (
+    response.status === 401 &&
+    !normalizedPath.startsWith('/auth/') &&
+    typeof window !== 'undefined'
+  ) {
+    window.dispatchEvent(new Event(LOCAL_AUTH_UNAUTHORIZED_EVENT));
+  }
+  return response;
 }
 
 export async function fetchUserEmail(): Promise<string | null> {

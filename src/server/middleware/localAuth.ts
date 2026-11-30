@@ -1,4 +1,5 @@
 import { type LocalAuthService, localAuthService } from '../services/localAuthService';
+import { isOriginExplicitlyAllowed } from './csrfProtection';
 import type { NextFunction, Request, Response } from 'express';
 import type { Socket } from 'socket.io';
 
@@ -9,6 +10,7 @@ export type SecureLocalAuthRequest = {
   encrypted?: boolean;
   remoteAddress?: string;
   forwardedProto?: string | string[];
+  forwardedFor?: string | string[];
 };
 
 function isLoopbackAddress(address: string | undefined): boolean {
@@ -28,19 +30,33 @@ function firstForwardedProtocol(value: string | string[] | undefined): string | 
   return firstValue?.split(',')[0]?.trim().toLowerCase();
 }
 
+function getForwardedProtocol(
+  request: SecureLocalAuthRequest,
+  isTrustedProxy: (address: string) => boolean,
+): 'http' | 'https' {
+  if (request.secure || request.encrypted) {
+    return 'https';
+  }
+  if (
+    request.remoteAddress &&
+    isTrustedProxy(request.remoteAddress) &&
+    firstForwardedProtocol(request.forwardedProto) === 'https'
+  ) {
+    return 'https';
+  }
+  return 'http';
+}
+
 export function isSecureLocalAuthRequest(
   request: SecureLocalAuthRequest,
   isTrustedProxy: (address: string) => boolean = () => false,
 ): boolean {
-  if (request.secure || request.encrypted || isLoopbackAddress(request.remoteAddress)) {
+  if (getForwardedProtocol(request, isTrustedProxy) === 'https') {
     return true;
   }
 
-  return Boolean(
-    request.remoteAddress &&
-      isTrustedProxy(request.remoteAddress) &&
-      firstForwardedProtocol(request.forwardedProto) === 'https',
-  );
+  const hasForwardingHeaders = Boolean(request.forwardedProto || request.forwardedFor);
+  return isLoopbackAddress(request.remoteAddress) && !hasForwardingHeaders;
 }
 
 function getRequestSecurityContext(req: Request): SecureLocalAuthRequest {
@@ -49,6 +65,7 @@ function getRequestSecurityContext(req: Request): SecureLocalAuthRequest {
     encrypted: 'encrypted' in req.socket && Boolean(req.socket.encrypted),
     remoteAddress: req.socket.remoteAddress,
     forwardedProto: req.headers['x-forwarded-proto'],
+    forwardedFor: req.headers['x-forwarded-for'],
   };
 }
 
@@ -79,9 +96,13 @@ export function readLocalAuthCookie(header: string | undefined): string | undefi
   }
 }
 
+function isLocalAuthOriginAllowed(origin: string | undefined, requestOrigin: string): boolean {
+  return !origin || origin === requestOrigin || isOriginExplicitlyAllowed(origin);
+}
+
 export function createLocalAuthMiddleware(service: LocalAuthService = localAuthService) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    if (!service.isEnabled || (req.method === 'POST' && req.path === '/user/login')) {
+    if (!service.isEnabled) {
       next();
       return;
     }
@@ -122,9 +143,17 @@ export function createLocalAuthSocketMiddleware(
       encrypted: 'encrypted' in request.socket && Boolean(request.socket.encrypted),
       remoteAddress: request.socket.remoteAddress,
       forwardedProto: request.headers['x-forwarded-proto'],
+      forwardedFor: request.headers['x-forwarded-for'],
     };
+    const protocol = getForwardedProtocol(securityContext, isTrustedProxy);
     if (!isSecureLocalAuthRequest(securityContext, isTrustedProxy)) {
       next(new Error('HTTPS is required for remote authentication'));
+      return;
+    }
+
+    const host = request.headers.host;
+    if (!host || !isLocalAuthOriginAllowed(request.headers.origin, `${protocol}://${host}`)) {
+      next(new Error('Origin is not allowed'));
       return;
     }
 

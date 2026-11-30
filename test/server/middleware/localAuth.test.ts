@@ -37,6 +37,26 @@ describe('isSecureLocalAuthRequest', () => {
       ),
     ).toBe(false);
   });
+
+  it('rejects forwarded HTTP from loopback proxies and accepts forwarded HTTPS only from trusted proxies', () => {
+    const proxyRequest = {
+      remoteAddress: '127.0.0.1',
+      forwardedProto: 'http',
+      forwardedFor: '203.0.113.8',
+    };
+
+    expect(isSecureLocalAuthRequest(proxyRequest, () => true)).toBe(false);
+    expect(
+      isSecureLocalAuthRequest({ ...proxyRequest, forwardedProto: 'https' }, () => false),
+    ).toBe(false);
+    expect(
+      isSecureLocalAuthRequest(
+        { ...proxyRequest, forwardedProto: 'https' },
+        (address) => address === '127.0.0.1',
+      ),
+    ).toBe(true);
+    expect(isSecureLocalAuthRequest({ remoteAddress: '127.0.0.1' })).toBe(true);
+  });
 });
 
 describe('local authentication Socket.IO middleware', () => {
@@ -96,6 +116,21 @@ describe('local authentication Socket.IO middleware', () => {
 
   it('rejects a socket handshake without a web cookie', async () => {
     await expectRejected();
+  });
+
+  it('rejects a valid web cookie from an untrusted browser Origin', async () => {
+    const result = await service.login(OWNER.username, OWNER.password, 'web');
+    expect(result.status).toBe('success');
+    if (result.status !== 'success') {
+      return;
+    }
+
+    await expectRejected({
+      extraHeaders: {
+        Cookie: `${COOKIE_NAME}=${result.token}`,
+        Origin: 'https://attacker.example.com',
+      },
+    });
   });
 
   it('accepts a valid web cookie session', async () => {

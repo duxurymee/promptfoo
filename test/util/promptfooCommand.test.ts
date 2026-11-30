@@ -8,14 +8,24 @@ import { mockProcessEnv } from './utils';
 
 describe('nextCommand', () => {
   let originalEnv: NodeJS.ProcessEnv;
+  let originalExecPath: string;
 
   beforeEach(() => {
     originalEnv = { ...process.env };
+    originalExecPath = process.execPath;
+    Object.defineProperty(process, 'execPath', {
+      value: '/usr/bin/node',
+      configurable: true,
+    });
     mockProcessEnv({ ...originalEnv }, { clear: true });
   });
 
   afterEach(() => {
     mockProcessEnv(originalEnv, { clear: true });
+    Object.defineProperty(process, 'execPath', {
+      value: originalExecPath,
+      configurable: true,
+    });
   });
 
   describe('detectInstaller', () => {

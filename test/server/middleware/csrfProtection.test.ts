@@ -65,11 +65,40 @@ describe('csrfProtection', () => {
 
   // Path 1: Sec-Fetch-Site present
   describe('with Sec-Fetch-Site header', () => {
-    it.each(['same-origin', 'same-site', 'none'])('allows POST with sec-fetch-site=%s', (value) => {
+    it.each(['same-origin', 'none'])('allows POST with sec-fetch-site=%s', (value) => {
       const req = mockReq({ headers: { 'sec-fetch-site': value, host: 'localhost:15500' } });
       const res = mockRes();
       csrfProtection(req, res, next);
       expect(next).toHaveBeenCalled();
+    });
+
+    it('allows a same-site request only when its Origin is the request origin', () => {
+      const req = mockReq({
+        protocol: 'http',
+        headers: {
+          'sec-fetch-site': 'same-site',
+          origin: 'http://localhost:15500',
+          host: 'localhost:15500',
+        },
+      });
+      const res = mockRes();
+      csrfProtection(req, res, next);
+      expect(next).toHaveBeenCalled();
+    });
+
+    it('blocks a same-site request from a sibling subdomain', () => {
+      const req = mockReq({
+        protocol: 'https',
+        headers: {
+          'sec-fetch-site': 'same-site',
+          origin: 'https://evil.example.com',
+          host: 'promptfoo.example.com',
+        },
+      });
+      const res = mockRes();
+      csrfProtection(req, res, next);
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
     });
 
     it('blocks cross-site POST from evil.com', () => {

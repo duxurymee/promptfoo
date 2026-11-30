@@ -7,6 +7,7 @@ import path from 'path';
 import react from '@vitejs/plugin-react';
 import { configDefaults } from 'vitest/config';
 import packageJson from '../../package.json' with { type: 'json' };
+import { createDevApiProxy } from './src/utils/devApiProxy';
 import { browserInventoryPlugin } from './vite.browser-inventory';
 import {
   browserModulesPlugin,
@@ -63,16 +64,20 @@ const showTestConsoleOutput =
 
 // These environment variables are inherited from the parent process (main promptfoo server)
 // We set VITE_ prefixed variables here so Vite can expose them to the client code
+const isDevelopment = process.env.NODE_ENV === 'development';
 const remoteApiBaseUrl =
   process.env.PROMPTFOO_REMOTE_API_BASE_URL ||
-  (process.env.NODE_ENV === 'development' ? `http://localhost:${API_PORT}` : '');
-Object.assign(process.env, { VITE_PUBLIC_PROMPTFOO_REMOTE_API_BASE_URL: remoteApiBaseUrl });
+  (isDevelopment ? `http://localhost:${API_PORT}` : '');
+Object.assign(process.env, {
+  VITE_PUBLIC_PROMPTFOO_REMOTE_API_BASE_URL: isDevelopment ? '' : remoteApiBaseUrl,
+});
 
 // https://vitejs.dev/config/
 // Export a plain object here to avoid CI-only type conflicts from multiple Vite installs in the monorepo.
 export default {
   server: {
     port: 3000,
+    ...(isDevelopment ? { proxy: createDevApiProxy(remoteApiBaseUrl) } : {}),
   },
   base: process.env.VITE_PUBLIC_BASENAME || '/',
   plugins: [

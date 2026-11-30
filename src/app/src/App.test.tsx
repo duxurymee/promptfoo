@@ -3,6 +3,7 @@ import { createMemoryRouter, Outlet, useLocation, useParams } from 'react-router
 import { RouterProvider } from 'react-router/dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAppRoutes } from './routes';
+import { useLocalAuthStore } from './stores/localAuthStore';
 
 const { recordEvent } = vi.hoisted(() => ({ recordEvent: vi.fn() }));
 
@@ -17,10 +18,6 @@ vi.mock('./components/PageShell', () => ({
     </div>
   ),
 }));
-vi.mock('./components/AuthGuard', async () => {
-  const { Outlet } = await vi.importActual<typeof import('react-router')>('react-router');
-  return { default: () => <Outlet /> };
-});
 vi.mock('./hooks/useTelemetry', () => ({
   useTelemetry: () => ({ recordEvent }),
 }));
@@ -64,6 +61,12 @@ function renderRoute(path: string, basename = '', previousPath?: string) {
 beforeEach(() => {
   vi.stubEnv('VITE_PROMPTFOO_LAUNCHER', '');
   recordEvent.mockReset();
+  useLocalAuthStore.setState({
+    authRequired: false,
+    authenticated: false,
+    username: null,
+    isLoading: false,
+  });
 });
 
 afterEach(() => {
@@ -174,6 +177,20 @@ describe.each(['', '/promptfoo'])('App routes with basename "%s"', (basename) =>
       expect(activeRouter.state.location.pathname).toBe(basename + '/launcher');
       expect(activeRouter.state.historyAction).toBe('REPLACE');
     });
+  });
+
+  it('requires the local owner session before opening Cloud API-key configuration', async () => {
+    useLocalAuthStore.setState({
+      authRequired: true,
+      authenticated: false,
+      username: null,
+      isLoading: false,
+    });
+    const activeRouter = renderRoute('/cloud-login');
+
+    await screen.findByText('LoginPage');
+    expect(activeRouter.state.location.pathname).toBe('/login');
+    expect(activeRouter.state.location.search).toBe('?redirect=%2Fcloud-login');
   });
 
   it('redirects dashboard to the latest eval even when the launcher is enabled', async () => {

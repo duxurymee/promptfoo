@@ -1,0 +1,15 @@
+import { readFileSync } from 'node:fs';
+
+import { describe, expect, it } from 'vitest';
+
+describe('self-hosting authentication deployment examples', () => {
+  it('does not describe a Docker bridge-published HTTP port as loopback', () => {
+    const documentation = readFileSync('site/docs/usage/self-hosting.md', 'utf8');
+
+    expect(documentation).toContain('--network host');
+    expect(documentation).toContain("Docker's default bridge network");
+    expect(documentation).toContain('login is rejected');
+    expect(documentation).toContain('HTTPS reverse proxy');
+    expect(documentation).toContain('proxy_set_header X-Forwarded-Proto $scheme;');
+  });
+});

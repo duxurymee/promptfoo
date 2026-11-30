@@ -78,7 +78,7 @@ Run the container with the password file mounted read-only and a persistent data
 ```bash
 docker run -d \
   --name promptfoo_container \
-  -p 3000:3000 \
+  --network host \
   -v /path/to/local_promptfoo:/home/promptfoo/.promptfoo \
   --mount type=bind,src="$PWD/promptfoo-auth-password",dst=/run/secrets/promptfoo-auth-password,readonly \
   -e PROMPTFOO_AUTH_REQUIRED=true \
@@ -90,6 +90,8 @@ docker run -d \
 
 The password must be at least 16 characters. On Linux, set the mounted file's owner and permissions so only the container process can read it. `PROMPTFOO_AUTH_INITIAL_PASSWORD` is also supported for secret-manager environments, but the password-file option is preferred. The owner is created once in the persistent database; changing the bootstrap secret later does not change the stored password.
 
+The `--network host` example is for local testing on Linux: it lets the server see local browser connections as loopback. Docker Desktop does not provide the same host-network behavior by default. For Docker Desktop or a bridged deployment, put an HTTPS reverse proxy in front of the container, have it set `X-Forwarded-Proto: https`, and set `PROMPTFOO_TRUSTED_PROXY` to the proxy's exact IP address or CIDR.
+
 :::info
 `~/.promptfoo/` is the default data directory.
 :::
@@ -98,11 +100,11 @@ The password must be at least 16 characters. On Linux, set the mounted file's ow
 
 - **`-d`**: Run in detached mode (background).
 - **`--name promptfoo_container`**: Assign a name to the container.
-- **`-p 3000:3000`**: Map host port 3000 to container port 3000.
+- **`--network host`**: Use the host network for local-only HTTP testing on Linux. For bridged networking or remote access, use HTTPS through a trusted reverse proxy.
 - **`-v /path/to/local_promptfoo:/home/promptfoo/.promptfoo`**: Maps the container's data directory (`/home/promptfoo/.promptfoo`, containing `promptfoo.db`) to your local filesystem. Replace `/path/to/local_promptfoo` with your preferred host path (e.g., `./promptfoo_data`). **Data will be lost if this volume mapping is omitted.**
 - **`-e OPENAI_API_KEY=sk-abc123`**: Example of setting an environment variable. Add necessary API keys here so users can run evals directly from the web UI. Replace `sk-abc123` with your actual key.
 
-Access the UI at `http://localhost:3000` and sign in with the bootstrap username and password. Plain HTTP is allowed only through loopback. Use HTTPS for remote access; if TLS terminates at a reverse proxy, set `PROMPTFOO_TRUSTED_PROXY` to that proxy's exact IP address or CIDR so the server can recognize forwarded HTTPS safely.
+With the Linux host-network example, access the UI at `http://localhost:3000` and sign in with the bootstrap username and password. With Docker's default bridge network, a published port reaches the container through the Docker gateway, so `http://localhost:3000` is not loopback from the server's point of view and login is rejected. Use HTTPS through a reverse proxy for bridged deployments and remote access; set `PROMPTFOO_TRUSTED_PROXY` to that proxy's exact IP address or CIDR so the server can recognize forwarded HTTPS safely.
 
 ## Method 2: Using Docker Compose
 
@@ -118,8 +120,7 @@ version: '3.8'
 services:
   promptfoo_container: # Consistent service and container name
     image: ghcr.io/promptfoo/promptfoo:latest # Or pin to a specific version tag
-    ports:
-      - '3000:3000' # Map host port 3000 to container port 3000
+    network_mode: host # Linux local-only HTTP testing; use an HTTPS proxy on Docker Desktop
     volumes:
       # Map host directory to container data directory for persistence
       # Create ./promptfoo_data on your host first!
@@ -150,6 +151,8 @@ services:
 :::info Using Host Paths vs. Named Volumes
 The example above uses a host path mapping (`./promptfoo_data:/home/promptfoo/.promptfoo`) which clearly maps to a directory you create. Alternatively, you can use Docker named volumes (uncomment the `volumes:` section and adjust the service `volumes:`).
 :::
+
+`network_mode: host` is for local testing on Linux. Docker Desktop users should use bridge networking and place an HTTPS reverse proxy in front of the app, with the proxy's address configured in `PROMPTFOO_TRUSTED_PROXY`.
 
 ### 2. Create Host Directory (if using host path)
 
@@ -627,6 +630,8 @@ docker build --build-arg VITE_PUBLIC_BASENAME=/promptfoo -t my-promptfoo .
 
 ### Nginx Configuration
 
+For an auth-enabled instance, set `PROMPTFOO_TRUSTED_PROXY` on the app to the exact address or CIDR used by Nginx. Preserve the original host and forward the HTTPS scheme:
+
 ```nginx
 location /promptfoo/ {
     proxy_pass http://localhost:3000/;
@@ -635,6 +640,8 @@ location /promptfoo/ {
     proxy_set_header Connection "upgrade";
     proxy_set_header Host $host;
     proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
 }
 ```
 

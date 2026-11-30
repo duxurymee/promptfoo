@@ -1,6 +1,13 @@
 import { mockBrowserProperty } from '@app/tests/browserMocks';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { callApi, fetchUserEmail, fetchUserId, getApiBaseUrl, updateEvalAuthor } from './api';
+import {
+  callApi,
+  fetchUserEmail,
+  fetchUserId,
+  getApiBaseUrl,
+  LOCAL_AUTH_UNAUTHORIZED_EVENT,
+  updateEvalAuthor,
+} from './api';
 
 // Mock the store
 vi.mock('@app/stores/apiConfig', () => ({
@@ -110,6 +117,28 @@ describe('callApi', () => {
 
     const response = await callApi('/users');
     expect(response).toBe(mockResponse);
+  });
+
+  it('signals the route guard to revalidate after a protected API returns 401', async () => {
+    const eventSpy = vi.spyOn(window, 'dispatchEvent');
+    mockFetch.mockResolvedValue(new Response('{}', { status: 401 }));
+
+    await callApi('/results');
+
+    expect(eventSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ type: LOCAL_AUTH_UNAUTHORIZED_EVENT }),
+    );
+  });
+
+  it('does not signal the route guard for local authentication endpoints', async () => {
+    const eventSpy = vi.spyOn(window, 'dispatchEvent');
+    mockFetch.mockResolvedValue(new Response('{}', { status: 401 }));
+
+    await callApi('/auth/login', { method: 'POST' });
+
+    expect(eventSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: LOCAL_AUTH_UNAUTHORIZED_EVENT }),
+    );
   });
 
   it('handles paths with leading slash', async () => {

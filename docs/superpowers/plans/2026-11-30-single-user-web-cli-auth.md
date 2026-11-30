@@ -1,7 +1,7 @@
 # Single-user Web and CLI authentication implementation plan
 
 **Date:** 2026-11-30
-**Status:** Approved; implementation in progress
+**Status:** Complete
 **Goal:** Provision one deployment-owned user in the application database, require a password session for the Web UI and its business APIs, and add a local-instance CLI login gate while keeping CLI work local and preserving Promptfoo Cloud API-key login.
 **Architecture:** Drizzle-backed owner and revocable session records; shared server authentication service; explicit local auth endpoints and default-deny protection for application APIs and Socket.IO; React session guard; Commander pre-action gate with a separate local-auth command group; deployment secrets initialize the owner idempotently.
 **Tech Stack:** TypeScript, Express 5, Socket.IO, Drizzle/libSQL, SQLite, React 19, React Router, Commander, Vitest, Docker, Helm.
@@ -10,7 +10,7 @@
 ## Global constraints
 
 - Implement only the approved Web UI, server API/session enforcement, Socket.IO, and CLI scope. Do not claim to cover HTTP/stdio MCP, direct library imports, or the separate GitHub Action.
-- Preserve the existing Promptfoo Cloud API-key login and Cloud CLI commands as a distinct capability. The local CLI login must not turn evals or other CLI work into remote jobs.
+- Preserve Promptfoo Cloud API-key semantics as a distinct capability, but require the local owner session for Cloud configuration pages and mutations when local auth is enabled. The local CLI login must not turn evals or other CLI work into remote jobs.
 - With no configured local auth instance, preserve ordinary local CLI use. With local auth required, fail closed before protected CLI actions; keep help/version and `auth local` recovery actions available.
 - Bootstrap exactly one user from deployment credentials. Never log credentials or tokens, store only a versioned salted password hash and hashes of random session tokens, and never silently replace an existing password when environment secrets change.
 - Preserve authentication after owner initialization even when bootstrap variables disappear. Only the explicit `PROMPTFOO_AUTH_DISABLE` break-glass setting disables it.
@@ -22,9 +22,9 @@
 
 ## Review focus
 
-- Verify every `/api/*` route is protected by default in auth-required mode, with only deliberate bootstrap/auth and compatibility endpoints public. Include top-level routes as well as mounted routers, and protect `/api/openapi.json`.
-- Verify static login assets and `/health` remain reachable before login; authenticated sockets reject missing, invalid, expired, or CLI-audience tokens.
-- Verify Cloud API-key login remains distinct and cannot establish a local owner session or bypass local API authorization.
+- Verify every `/api/*` route is protected by default in auth-required mode, with only local bootstrap/auth endpoints public. Include top-level routes as well as mounted routers, and protect `/api/openapi.json` and Cloud configuration mutation.
+- Verify static login assets and `/health` remain reachable before login; authenticated sockets reject missing, invalid, expired, CLI-audience, and untrusted-origin handshakes.
+- Verify Cloud API-key configuration requires the local owner session in auth-required mode and cannot establish a local owner session or bypass local API authorization.
 - Verify cookies and CLI tokens are audience-separated, only hashes are stored server-side, logout revokes sessions, and password reset revokes all sessions.
 - Verify lockout state survives requests/restarts against persistent DB state and does not reveal whether a username exists.
 - Verify Commander gates command actions before protected work begins while allowing only the intended recovery/help actions.
@@ -64,7 +64,7 @@
 **Steps**
 
 1. Add failing HTTP tests for login success/failure, generic error bodies, session status, logout/cookie clearing, CLI login/session/logout, audience isolation, unsafe-origin rejection, HTTPS/loopback rules, and lockout responses.
-2. Add failing middleware tests proving unauthenticated requests are denied for representative top-level routes and each mounted router, including OpenAPI, while health, static login assets, required auth bootstrap routes, and the existing Cloud API-key login remain available.
+2. Add failing middleware tests proving unauthenticated requests are denied for representative top-level routes and each mounted router, including OpenAPI and Cloud configuration mutation, while health, static login assets, and required local auth bootstrap routes remain available.
 3. Implement cookie and bearer-token parsing, session validation, CSRF/origin checks, Secure/SameSite/HttpOnly cookie options, explicit trusted-proxy handling, and endpoint-specific auth responses.
 4. Apply a default-deny `/api` guard that skips only explicitly listed auth/compatibility endpoints. Do not make entire business route groups public.
 5. Add Socket.IO handshake validation using only web-audience sessions; on web logout, revoke the current session and disconnect its sockets.
@@ -103,9 +103,9 @@
 
 1. Write failing page/store/guard tests for password login, generic login errors, safe internal redirect, authenticated session restoration, expired session redirect, logout, and Cloud login still available at `/cloud-login`.
 2. Add a local auth state separate from Cloud account/API-key state so a Cloud email is never treated as a local authenticated session.
-3. Guard all product routes while leaving login and cloud-login renderable; preserve target path/query for post-login redirect and reject external/protocol-relative redirect values.
+3. Guard all product routes, including cloud-login, while leaving the local login page renderable; preserve target path/query for post-login redirect and reject external/protocol-relative redirect values.
 4. Implement the password form and local logout/session flow using `callApi()` only.
-5. Run focused app tests for login, route guard, navigation, and the existing Cloud login behavior.
+5. Run focused app tests for login, route guard, navigation, and the existing Cloud login behavior after local owner sign-in.
 
 ## Task 5: Add local-instance CLI login and command gate
 
@@ -136,9 +136,9 @@
 **Steps**
 
 1. Verify migration SQL and schema snapshots, including clean upgrade on a new test DB and idempotent startup on an initialized DB.
-2. Run the focused service, route, Socket.IO, frontend, CLI, OpenAPI, and deployment checks from the steps above.
+2. Run the focused service, route, Socket.IO origin, CSRF, frontend, CLI, OpenAPI, and deployment checks from the steps above.
 3. Run formatter/linter and TypeScript checks relevant to touched workspaces.
-4. Perform an integration check against a disposable config directory/database: bootstrap owner, reject unauthenticated API and socket access, log in on Web, log out, log in with CLI, and confirm a protected CLI action is gated but still executes locally after successful auth.
+4. Perform an integration check against a disposable config directory/database: bootstrap owner, reject unauthenticated API and socket access, log in on Web, log out, log in with CLI, and confirm a protected CLI action is gated but still executes locally after successful auth. Verify the Vite same-origin API and Socket.IO proxies in development.
 5. Inspect the final diff for accidental secrets, public business endpoints, changes to existing Cloud login semantics, and claims that exceed the approved scope.
 
 ## Approval handoff

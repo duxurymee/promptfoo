@@ -78,6 +78,16 @@ describe('local authentication routes', () => {
       .expect(403);
   });
 
+  it('rejects same-site login attempts from a sibling subdomain', async () => {
+    await api
+      .post('/api/auth/login')
+      .set('Host', 'promptfoo.example.com')
+      .set('Origin', 'https://attacker.example.com')
+      .set('Sec-Fetch-Site', 'same-site')
+      .send({ username: OWNER.username, password: OWNER.password })
+      .expect(403);
+  });
+
   it('reports a generic lockout response after five failed logins', async () => {
     for (let attempt = 0; attempt < 4; attempt++) {
       await api
@@ -149,10 +159,17 @@ describe('local authentication routes', () => {
     await api.get(route).expect(401, { error: 'Authentication required' });
   });
 
-  it('keeps the health probe, login assets, and existing Cloud API-key login public', async () => {
+  it('keeps the health probe and local login assets public but protects Cloud configuration login', async () => {
     await api.get('/health').expect(200);
     const loginPage = await api.get('/login');
     expect(loginPage.status).not.toBe(401);
-    await api.post('/api/user/login').send({}).expect(400);
+    await api.post('/api/user/login').send({}).expect(401);
+
+    const webLogin = await api
+      .post('/api/auth/login')
+      .send({ username: OWNER.username, password: OWNER.password })
+      .expect(200);
+    const cookie = webLogin.headers['set-cookie'][0].split(';', 1)[0];
+    await api.post('/api/user/login').set('Cookie', cookie).send({}).expect(400);
   });
 });

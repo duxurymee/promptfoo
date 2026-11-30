@@ -31,6 +31,10 @@ function getAllowedOrigins(): Set<string> {
   );
 }
 
+export function isOriginExplicitlyAllowed(origin: string): boolean {
+  return getAllowedOrigins().has(origin);
+}
+
 function stripPort(host: string): string {
   return host.replace(/:\d+$/, '');
 }
@@ -61,20 +65,25 @@ export function csrfProtection(req: Request, res: Response, next: NextFunction):
   // unless a trusted reverse proxy strips/overwrites it.
   const host = req.headers.host || '';
 
+  const requestOrigin = `${req.protocol || 'http'}://${host}`;
+
   // Path 1: Browser sent Sec-Fetch-Site (forbidden header, can't be spoofed by JS)
   if (secFetchSite) {
-    if (secFetchSite !== 'cross-site') {
-      // same-origin, same-site, none — all safe.
-      // Note: same-site permits sibling subdomains (e.g., evil.example.com →
-      // app.example.com). This is acceptable because same-site already shares
-      // cookies, and non-localhost deployments should use a reverse proxy with
-      // its own CSRF protection.
+    if (secFetchSite === 'same-origin' || secFetchSite === 'none') {
       return next();
     }
-    // cross-site — check if it's a known-safe cross-site (localhost aliases)
-    if (origin && isAllowedCrossSite(origin, host)) {
+
+    // Same-site includes sibling subdomains. Require an exact same-origin match
+    // or an operator allowlist entry before accepting a cookie-authenticated write.
+    if (origin && (origin === requestOrigin || isOriginExplicitlyAllowed(origin))) {
       return next();
     }
+
+    // Cross-site — retain the established local-host compatibility exception.
+    if (secFetchSite === 'cross-site' && origin && isAllowedCrossSite(origin, host)) {
+      return next();
+    }
+
     logger.warn('[CSRF] Blocked cross-site request', {
       method: req.method,
       path: req.path,

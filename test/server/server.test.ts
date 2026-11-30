@@ -4,17 +4,26 @@ import http from 'node:http';
 import { Server as SocketIOServer } from 'socket.io';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const mockRunDbMigrations = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
-const mockLocalAuthInitialize = vi.hoisted(() => vi.fn().mockResolvedValue(false));
+const mocks = vi.hoisted(() => ({
+  evalFindById: vi.fn(),
+  evalLatest: vi.fn(),
+  evalSummaries: vi.fn(),
+  localAuthInitialize: vi.fn(),
+  openBrowser: vi.fn(),
+  promptCacheGetAll: vi.fn(),
+  readSignalFile: vi.fn(),
+  runDbMigrations: vi.fn(),
+  setupSignalWatcher: vi.fn(),
+}));
 
 // Mock dependencies before importing the module
 vi.mock('../../src/migrate', () => ({
-  runDbMigrations: mockRunDbMigrations,
+  runDbMigrations: mocks.runDbMigrations,
 }));
 
 vi.mock('../../src/server/services/localAuthService', () => ({
   localAuthService: {
-    initialize: mockLocalAuthInitialize,
+    initialize: mocks.localAuthInitialize,
     isEnabled: false,
   },
 }));
@@ -24,11 +33,8 @@ vi.mock('../../src/database/signal', async () => {
   return {
     // Keep the real (pure) signal classifiers so the watcher's emit decisions are exercised.
     ...actual,
-    readSignalFile: vi.fn().mockReturnValue({ type: 'update' }),
-    setupSignalWatcher: vi.fn().mockReturnValue({
-      close: vi.fn(),
-      on: vi.fn(),
-    }),
+    readSignalFile: mocks.readSignalFile,
+    setupSignalWatcher: mocks.setupSignalWatcher,
   };
 });
 
@@ -40,7 +46,7 @@ vi.mock('../../src/models/evalMutation', () => ({
 vi.mock('../../src/util/server', () => ({
   BrowserBehavior: { OPEN: 0, SKIP: 1, ASK: 2 },
   BrowserBehaviorNames: { 0: 'OPEN', 1: 'SKIP', 2: 'ASK' },
-  openBrowser: vi.fn().mockResolvedValue(undefined),
+  openBrowser: mocks.openBrowser,
 }));
 
 vi.mock('../../src/logger', () => ({
@@ -54,15 +60,15 @@ vi.mock('../../src/logger', () => ({
 
 vi.mock('../../src/models/eval', () => ({
   default: {
-    findById: vi.fn().mockResolvedValue(null),
-    latest: vi.fn().mockResolvedValue(null),
+    findById: mocks.evalFindById,
+    latest: mocks.evalLatest,
   },
-  getEvalSummaries: vi.fn().mockResolvedValue([]),
+  getEvalSummaries: mocks.evalSummaries,
 }));
 
 vi.mock('../../src/server/services/promptCacheService', () => ({
   promptCacheService: {
-    getAll: vi.fn().mockResolvedValue([]),
+    getAll: mocks.promptCacheGetAll,
     invalidate: vi.fn(),
   },
 }));
@@ -132,7 +138,16 @@ describe('server', () => {
     let signalHandlers: Map<string | symbol, ((...args: unknown[]) => void)[]>;
 
     beforeEach(() => {
-      vi.clearAllMocks();
+      vi.resetAllMocks();
+      mocks.evalFindById.mockResolvedValue(null);
+      mocks.evalLatest.mockResolvedValue(null);
+      mocks.evalSummaries.mockResolvedValue([]);
+      mocks.localAuthInitialize.mockResolvedValue(false);
+      mocks.openBrowser.mockResolvedValue(undefined);
+      mocks.promptCacheGetAll.mockResolvedValue([]);
+      mocks.readSignalFile.mockReturnValue({ type: 'update' });
+      mocks.runDbMigrations.mockResolvedValue(undefined);
+      mocks.setupSignalWatcher.mockReturnValue({ close: vi.fn(), on: vi.fn() });
 
       // Track signal handlers using a Map to support multiple handlers per event
       signalHandlers = new Map();
@@ -200,9 +215,9 @@ describe('server', () => {
 
       expect(signalHandlers.has('SIGINT')).toBe(true);
       expect(signalHandlers.has('SIGTERM')).toBe(true);
-      expect(mockLocalAuthInitialize).toHaveBeenCalledOnce();
-      expect(mockRunDbMigrations.mock.invocationCallOrder[0]).toBeLessThan(
-        mockLocalAuthInitialize.mock.invocationCallOrder[0],
+      expect(mocks.localAuthInitialize).toHaveBeenCalledOnce();
+      expect(mocks.runDbMigrations.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.localAuthInitialize.mock.invocationCallOrder[0],
       );
 
       // Trigger shutdown to complete the promise
@@ -211,14 +226,14 @@ describe('server', () => {
     });
 
     it('does not listen when local authentication bootstrap fails', async () => {
-      mockLocalAuthInitialize.mockRejectedValueOnce(
+      mocks.localAuthInitialize.mockRejectedValueOnce(
         new Error('Local authentication bootstrap failed'),
       );
 
       await expect(startServer(0)).rejects.toThrow('Local authentication bootstrap failed');
 
-      expect(mockRunDbMigrations).toHaveBeenCalledOnce();
-      expect(mockLocalAuthInitialize).toHaveBeenCalledOnce();
+      expect(mocks.runDbMigrations).toHaveBeenCalledOnce();
+      expect(mocks.localAuthInitialize).toHaveBeenCalledOnce();
       expect(mockHttpServer.listen).not.toHaveBeenCalled();
     });
 

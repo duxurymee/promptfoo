@@ -107,21 +107,26 @@ itself.
 ### Web login and protected server
 
 - Make `/login` the local owner password page. Keep Cloud API Key login at a
-  distinct route such as `/cloud-login`, retaining its existing API endpoint
-  and semantics.
+  distinct route such as `/cloud-login`, retaining its existing API semantics.
+  When local authentication is enabled, require the local owner session to view
+  the Cloud credential page or mutate Cloud configuration; a Cloud API key
+  never establishes or replaces the local owner session.
 - Add local auth endpoints for login, session status, and logout. A successful
   web login sets a server-validated HttpOnly, SameSite cookie; use `Secure`
   when serving HTTPS. Logout revokes the database session and clears the cookie.
-- Add a React route guard around all product pages. Preserve a safe internal
-  redirect after login. The login page and static assets remain loadable before
-  login so the browser can render the sign-in form.
+- Add a React route guard around all product pages, including Cloud credential
+  configuration. Preserve a safe internal redirect after login. The local login
+  page and static assets remain loadable before login so the browser can render
+  the sign-in form.
 - Put a server authentication middleware before business `/api/*` routes. Only
-  the login/session bootstrap endpoints and health check are public. Protect
-  evaluation, provider, redteam, config, media, trace, user, version, and
-  OpenAPI routes. Authenticate the Socket.IO handshake with the same session.
-- Reuse the existing CSRF middleware for cookie-authenticated writes and validate
-  request origins. A React route guard is a usability layer; server checks are
-  the enforcement boundary.
+  the local login/session bootstrap endpoints and health check are public.
+  Protect evaluation, provider, redteam, config, media, trace, user, version,
+  Cloud-configuration, and OpenAPI routes. Authenticate Socket.IO handshakes
+  with the same session and validate browser origins.
+- Reuse the existing CSRF middleware for cookie-authenticated writes, requiring
+  an exact same-origin match or an explicitly allowlisted origin, including for
+  same-site sibling subdomains. A React route guard is a usability layer;
+  server checks are the enforcement boundary.
 - Web sessions use a 12-hour idle timeout and a 7-day absolute lifetime. Logout
   revokes the current session and disconnects its Socket.IO connections; expiry
   is checked on each handshake and protected request. An explicit password
@@ -134,6 +139,9 @@ itself.
 - Remote login requires HTTPS. HTTP is allowed only for loopback development.
   Deployments behind a TLS-terminating proxy must opt into a specific trusted
   proxy configuration; the app does not trust arbitrary forwarded headers.
+  A loopback peer with forwarding headers is treated as a proxy, not a direct
+  local browser. The Vite development server proxies `/api` and `/socket.io`
+  through the frontend origin so browser cookies remain same-origin.
 
 ### CLI login
 
@@ -176,14 +184,15 @@ by this change.
 - Restarting against an initialized database does not create another owner or
   reset the password from changed environment values.
 - Unauthenticated requests cannot read or mutate business APIs or open a
-  Socket.IO session; login, session bootstrap, health, and static login assets
-  continue to work.
+  Socket.IO session; local login, session bootstrap, health, and static login
+  assets continue to work. Cloud configuration requires the local owner session
+  when authentication is enabled.
 - A valid owner can sign in, visit protected pages, use the UI API, and log out;
   invalid passwords receive a generic failure without account-detail leakage.
 - Local CLI login, status, and logout work against the same instance. Protected
   CLI commands reject absent, expired, revoked, or unverifiable sessions.
-- Existing Cloud API Key login and local non-authenticated CLI evaluation keep
-  their current behavior outside an auth-required instance.
+- Existing Cloud API Key login semantics and local non-authenticated CLI
+  evaluation keep their current behavior outside an auth-required instance.
 - Docker/Helm deployment instructions explain secret provisioning and persistent
   database storage without documenting a default password.
 
