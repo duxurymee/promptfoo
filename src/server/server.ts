@@ -406,6 +406,7 @@ export async function startServer(
   io.use(createLocalAuthSocketMiddleware(localAuthService, (address) => trustProxy(address, 0)));
   app.locals.socketIo = io;
 
+  // Create auth tables first, then seed the fixed owner hash before accepting requests.
   await runDbMigrations();
   await localAuthService.initialize();
 

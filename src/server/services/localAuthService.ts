@@ -13,6 +13,11 @@ const SCRYPT_KEY_LENGTH = 64;
 const SCRYPT_MAX_MEMORY = 64 * 1024 * 1024;
 const SALT_LENGTH = 16;
 const INITIAL_OWNER_USERNAME = 'owner';
+/**
+ * Fixed bootstrap credential for a new owner row only. It encodes the initial
+ * password with the scrypt parameters above; existing owners are never reset
+ * by startup. Change an existing account with `promptfoo auth local reset-password`.
+ */
 const INITIAL_OWNER_PASSWORD_HASH =
   'scrypt$v1$32768$8$1$TILIMNa5bEyjxG4uCt6xKw$Ks6LhZJREpMmYXf1R58-4t88zMv0-uL4nEzJY2BmmgOeeJaJsOiZl2Wm-gJKT65QfdnOgEQs-mWJAM8MD9YGbA';
 const SESSION_TOKEN_LENGTH = 32;
