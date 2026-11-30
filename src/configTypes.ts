@@ -26,4 +26,10 @@ export interface GlobalConfig {
       };
     };
   };
+  localAuth?: {
+    host?: string;
+    required?: boolean;
+    token?: string;
+    username?: string;
+  };
 }

@@ -19,6 +19,9 @@ const mockDispatcherDestroy = vi.hoisted(() => vi.fn().mockResolvedValue(undefin
 const mockGetGlobalDispatcher = vi.hoisted(() =>
   vi.fn().mockReturnValue({ destroy: mockDispatcherDestroy }),
 );
+const mockFetchWithProxy = vi.hoisted(() => vi.fn());
+const mockGetLocalAuthConfig = vi.hoisted(() => vi.fn());
+const mockClearLocalAuthToken = vi.hoisted(() => vi.fn());
 // Import actual undici to preserve other exports (Agent, ProxyAgent, setGlobalDispatcher, etc.)
 const actualUndici = vi.hoisted(() => vi.importActual<typeof import('undici')>('undici'));
 
@@ -51,6 +54,17 @@ vi.mock('../src/database/index', () => ({
   closeDbIfOpen: mockCloseDbIfOpen,
 }));
 
+vi.mock('../src/globalConfig/localAuth', () => ({
+  getLocalAuthConfig: mockGetLocalAuthConfig,
+  clearLocalAuthToken: mockClearLocalAuthToken,
+  getLocalAuthApiUrl: (host: string, endpoint: string) => `${host}/api/auth/${endpoint}`,
+}));
+
+vi.mock('../src/util/fetch/index', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/util/fetch/index')>()),
+  fetchWithProxy: mockFetchWithProxy,
+}));
+
 vi.mock('undici', async () => ({
   ...(await actualUndici),
   getGlobalDispatcher: mockGetGlobalDispatcher,
@@ -61,6 +75,7 @@ let isMainModule: typeof import('../src/mainUtils').isMainModule;
 let shouldSkipDefaultConfigLoading: typeof import('../src/mainUtils').shouldSkipDefaultConfigLoading;
 let setupEnvFilesFromArgv: typeof import('../src/mainUtils').setupEnvFilesFromArgv;
 let shutdownGracefully: typeof import('../src/mainUtils').shutdownGracefully;
+let registerLocalAuthGate: typeof import('../src/commands/localAuthGate').registerLocalAuthGate;
 
 async function loadMainModule() {
   vi.resetModules();
@@ -71,7 +86,120 @@ async function loadMainModule() {
     setupEnvFilesFromArgv,
     shutdownGracefully,
   } = await import('../src/mainUtils'));
+  ({ registerLocalAuthGate } = await import('../src/commands/localAuthGate'));
 }
+
+describe('local auth pre-action gate', () => {
+  beforeEach(async () => {
+    await loadMainModule();
+    mockGetLocalAuthConfig.mockReset();
+    mockClearLocalAuthToken.mockReset();
+    mockFetchWithProxy.mockReset();
+  });
+
+  it('keeps commands unchanged when no local auth marker is configured', async () => {
+    mockGetLocalAuthConfig.mockReturnValue(undefined);
+    const action = vi.fn();
+    const program = new Command('promptfoo');
+    registerLocalAuthGate(program);
+    program.command('eval').action(action);
+
+    await program.parseAsync(['eval'], { from: 'user' });
+
+    expect(action).toHaveBeenCalledOnce();
+    expect(mockFetchWithProxy).not.toHaveBeenCalled();
+  });
+
+  it('blocks protected commands when the configured CLI session is missing', async () => {
+    mockGetLocalAuthConfig.mockReturnValue({
+      host: 'https://promptfoo.example.com',
+      required: true,
+    });
+    const action = vi.fn();
+    const program = new Command('promptfoo');
+    registerLocalAuthGate(program);
+    program.command('eval').action(action);
+
+    await expect(program.parseAsync(['eval'], { from: 'user' })).rejects.toThrow(
+      /promptfoo auth local login/i,
+    );
+
+    expect(action).not.toHaveBeenCalled();
+    expect(mockFetchWithProxy).not.toHaveBeenCalled();
+  });
+
+  it('validates the remote CLI token before allowing a protected command', async () => {
+    mockGetLocalAuthConfig.mockReturnValue({
+      host: 'https://promptfoo.example.com',
+      required: true,
+      token: 'cli-token',
+      username: 'owner',
+    });
+    mockFetchWithProxy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ valid: true, username: 'owner' }), { status: 200 }),
+    );
+    const action = vi.fn();
+    const program = new Command('promptfoo');
+    registerLocalAuthGate(program);
+    program.command('eval').action(action);
+
+    await program.parseAsync(['eval'], { from: 'user' });
+
+    expect(mockFetchWithProxy).toHaveBeenCalledWith(
+      'https://promptfoo.example.com/api/auth/cli/session',
+      expect.objectContaining({ headers: { Authorization: 'Bearer cli-token' } }),
+    );
+    expect(action).toHaveBeenCalledOnce();
+  });
+
+  it('fails closed when the configured instance cannot be reached', async () => {
+    mockGetLocalAuthConfig.mockReturnValue({
+      host: 'https://promptfoo.example.com',
+      required: true,
+      token: 'cli-token',
+    });
+    mockFetchWithProxy.mockRejectedValueOnce(new Error('connection refused'));
+    const action = vi.fn();
+    const program = new Command('promptfoo');
+    registerLocalAuthGate(program);
+    program.command('eval').action(action);
+
+    await expect(program.parseAsync(['eval'], { from: 'user' })).rejects.toThrow(
+      /unable to verify/i,
+    );
+
+    expect(action).not.toHaveBeenCalled();
+    expect(mockClearLocalAuthToken).not.toHaveBeenCalled();
+  });
+
+  it('blocks a revoked CLI token, clears only the token, and allows local recovery commands', async () => {
+    mockGetLocalAuthConfig.mockReturnValue({
+      host: 'https://promptfoo.example.com',
+      required: true,
+      token: 'revoked-token',
+      username: 'owner',
+    });
+    mockFetchWithProxy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ valid: false }), { status: 200 }),
+    );
+    const protectedAction = vi.fn();
+    const protectedProgram = new Command('promptfoo');
+    registerLocalAuthGate(protectedProgram);
+    protectedProgram.command('eval').action(protectedAction);
+
+    await expect(protectedProgram.parseAsync(['eval'], { from: 'user' })).rejects.toThrow();
+    expect(protectedAction).not.toHaveBeenCalled();
+    expect(mockClearLocalAuthToken).toHaveBeenCalledOnce();
+
+    const recoveryAction = vi.fn();
+    const recoveryProgram = new Command('promptfoo');
+    registerLocalAuthGate(recoveryProgram);
+    recoveryProgram.command('auth').command('local').command('login').action(recoveryAction);
+    await recoveryProgram.parseAsync(['auth', 'local', 'login'], { from: 'user' });
+    expect(recoveryAction).toHaveBeenCalledOnce();
+    expect(mockFetchWithProxy).toHaveBeenCalledOnce();
+  });
+});
 
 describe('setupEnvFilesFromArgv', () => {
   beforeEach(async () => {

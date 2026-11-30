@@ -23,6 +23,18 @@ vi.mock('./stores/userStore', () => ({
     setEmail: vi.fn(),
   }),
 }));
+vi.mock('./stores/localAuthStore', () => ({
+  useLocalAuthStore: (selector: (state: Record<string, unknown>) => unknown) =>
+    selector({
+      authRequired: true,
+      authenticated: true,
+      username: 'owner',
+      isLoading: false,
+      fetchSession: vi.fn(),
+      login: vi.fn(),
+      logout: vi.fn(),
+    }),
+}));
 vi.mock('./pages/datasets/page', () => ({ default: () => <div>DatasetsPage</div> }));
 vi.mock('./pages/eval/page', () => ({ default: () => <div>EvalPage</div> }));
 vi.mock('./pages/eval-creator/page', () => ({ default: () => <div>EvalCreatorPage</div> }));

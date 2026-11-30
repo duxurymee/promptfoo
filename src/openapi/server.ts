@@ -8,6 +8,7 @@ import {
 } from '@asteasolutions/zod-to-openapi';
 import { z } from 'zod';
 import { VERSION } from '../constants';
+import { LocalAuthSchemas } from '../contracts/api/localAuth';
 import { BlobsSchemas } from '../types/api/blobs';
 import { ErrorResponseSchema } from '../types/api/common';
 import { ConfigSchemas } from '../types/api/configs';
@@ -1134,6 +1135,87 @@ export function createServerOpenApiRegistry() {
       200: jsonResponse(UserSchemas.EmailStatus.Response),
       400: jsonResponse(ErrorResponseSchema, 'Validation error'),
       500: jsonResponse(ErrorResponseSchema, 'Server error'),
+    },
+  });
+
+  register({
+    method: 'get',
+    path: '/api/auth/session',
+    operationId: 'getLocalAuthSession',
+    tags: ['Local Authentication'],
+    summary: 'Get the local owner web session status',
+    responses: {
+      200: jsonResponse(LocalAuthSchemas.Session.Response),
+    },
+  });
+
+  register({
+    method: 'post',
+    path: '/api/auth/login',
+    operationId: 'loginLocalAuthWeb',
+    tags: ['Local Authentication'],
+    summary: 'Sign in to a self-hosted Promptfoo instance',
+    request: {
+      body: jsonBody(LocalAuthSchemas.Credentials.Request),
+    },
+    responses: {
+      200: jsonResponse(LocalAuthSchemas.Login.Response),
+      400: jsonResponse(ErrorResponseSchema, 'Validation or HTTPS error'),
+      401: jsonResponse(ErrorResponseSchema, 'Invalid username or password'),
+      429: jsonResponse(ErrorResponseSchema, 'Login temporarily locked'),
+    },
+  });
+
+  register({
+    method: 'post',
+    path: '/api/auth/logout',
+    operationId: 'logoutLocalAuthWeb',
+    tags: ['Local Authentication'],
+    summary: 'Revoke the current local owner web session',
+    responses: {
+      200: jsonResponse(LocalAuthSchemas.Logout.Response),
+      400: jsonResponse(ErrorResponseSchema, 'HTTPS error'),
+    },
+  });
+
+  register({
+    method: 'post',
+    path: '/api/auth/cli/login',
+    operationId: 'loginLocalAuthCli',
+    tags: ['Local Authentication'],
+    summary: 'Create a local CLI session for a self-hosted Promptfoo instance',
+    request: {
+      body: jsonBody(LocalAuthSchemas.Credentials.Request),
+    },
+    responses: {
+      200: jsonResponse(LocalAuthSchemas.CliLogin.Response),
+      400: jsonResponse(ErrorResponseSchema, 'Validation or HTTPS error'),
+      401: jsonResponse(ErrorResponseSchema, 'Invalid username or password'),
+      429: jsonResponse(ErrorResponseSchema, 'Login temporarily locked'),
+    },
+  });
+
+  register({
+    method: 'get',
+    path: '/api/auth/cli/session',
+    operationId: 'getLocalAuthCliSession',
+    tags: ['Local Authentication'],
+    summary: 'Validate a local CLI session token',
+    responses: {
+      200: jsonResponse(LocalAuthSchemas.CliSession.Response),
+      400: jsonResponse(ErrorResponseSchema, 'HTTPS error'),
+    },
+  });
+
+  register({
+    method: 'post',
+    path: '/api/auth/cli/logout',
+    operationId: 'logoutLocalAuthCli',
+    tags: ['Local Authentication'],
+    summary: 'Revoke the current local CLI session token',
+    responses: {
+      200: jsonResponse(LocalAuthSchemas.Logout.Response),
+      400: jsonResponse(ErrorResponseSchema, 'HTTPS error'),
     },
   });
 

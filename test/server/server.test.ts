@@ -4,9 +4,19 @@ import http from 'node:http';
 import { Server as SocketIOServer } from 'socket.io';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+const mockRunDbMigrations = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+const mockLocalAuthInitialize = vi.hoisted(() => vi.fn().mockResolvedValue(false));
+
 // Mock dependencies before importing the module
 vi.mock('../../src/migrate', () => ({
-  runDbMigrations: vi.fn().mockResolvedValue(undefined),
+  runDbMigrations: mockRunDbMigrations,
+}));
+
+vi.mock('../../src/server/services/localAuthService', () => ({
+  localAuthService: {
+    initialize: mockLocalAuthInitialize,
+    isEnabled: false,
+  },
 }));
 
 vi.mock('../../src/database/signal', async () => {
@@ -190,10 +200,26 @@ describe('server', () => {
 
       expect(signalHandlers.has('SIGINT')).toBe(true);
       expect(signalHandlers.has('SIGTERM')).toBe(true);
+      expect(mockLocalAuthInitialize).toHaveBeenCalledOnce();
+      expect(mockRunDbMigrations.mock.invocationCallOrder[0]).toBeLessThan(
+        mockLocalAuthInitialize.mock.invocationCallOrder[0],
+      );
 
       // Trigger shutdown to complete the promise
       triggerSignal('SIGINT');
       await serverPromise;
+    });
+
+    it('does not listen when local authentication bootstrap fails', async () => {
+      mockLocalAuthInitialize.mockRejectedValueOnce(
+        new Error('Local authentication bootstrap failed'),
+      );
+
+      await expect(startServer(0)).rejects.toThrow('Local authentication bootstrap failed');
+
+      expect(mockRunDbMigrations).toHaveBeenCalledOnce();
+      expect(mockLocalAuthInitialize).toHaveBeenCalledOnce();
+      expect(mockHttpServer.listen).not.toHaveBeenCalled();
     });
 
     it('should reject startup errors without exiting the process', async () => {

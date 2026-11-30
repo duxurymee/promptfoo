@@ -12,12 +12,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@app/components/ui/tool
 import { IS_RUNNING_LOCALLY } from '@app/constants';
 import { EVAL_ROUTES, MODEL_AUDIT_ROUTES, REDTEAM_ROUTES, ROUTES } from '@app/constants/routes';
 import { cn } from '@app/lib/utils';
-import { Info, Settings } from 'lucide-react';
-import { Link, useLocation } from 'react-router';
+import { useLocalAuthStore } from '@app/stores/localAuthStore';
+import { Info, LogOut, Settings } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router';
 import ApiSettingsModal from './ApiSettingsModal';
 import InfoModal from './InfoModal';
 import Logo from './Logo';
 import ThemeSelector from './ThemeSelector';
+import { Button } from './ui/button';
 
 const LEGACY_MODEL_AUDIT_HISTORY_ROUTE = `${MODEL_AUDIT_ROUTES.ROOT}/history`;
 
@@ -194,9 +196,17 @@ const browseMenuItems: MenuItem[] = [
 export default function Navigation() {
   const [showInfoModal, setShowInfoModal] = useState<boolean>(false);
   const [showApiSettingsModal, setShowApiSettingsModal] = useState<boolean>(false);
+  const authRequired = useLocalAuthStore((state) => state.authRequired);
+  const authenticated = useLocalAuthStore((state) => state.authenticated);
+  const logout = useLocalAuthStore((state) => state.logout);
+  const navigate = useNavigate();
 
   const handleModalToggle = () => setShowInfoModal((prevState) => !prevState);
   const handleApiSettingsModalToggle = () => setShowApiSettingsModal((prevState) => !prevState);
+  const handleLogout = async () => {
+    await logout();
+    navigate(ROUTES.LOGIN, { replace: true });
+  };
 
   return (
     <>
@@ -253,6 +263,19 @@ export default function Navigation() {
                 </TooltipTrigger>
                 <TooltipContent side="bottom">API and Sharing Settings</TooltipContent>
               </Tooltip>
+            )}
+
+            {authRequired && authenticated && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => void handleLogout()}
+                aria-label="Sign out"
+              >
+                <LogOut aria-hidden="true" />
+                <span className="hidden sm:inline">Sign out</span>
+              </Button>
             )}
 
             <ThemeSelector />

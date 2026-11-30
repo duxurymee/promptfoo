@@ -36,9 +36,11 @@ import {
 import { redactAzureBlobSasTokens } from '../util/sanitizer';
 import { BrowserBehavior, BrowserBehaviorNames, openBrowser } from '../util/server';
 import { csrfProtection } from './middleware/csrfProtection';
+import { createLocalAuthMiddleware, createLocalAuthSocketMiddleware } from './middleware/localAuth';
 import { blobsRouter } from './routes/blobs';
 import { configsRouter } from './routes/configs';
 import { evalRouter } from './routes/eval';
+import { localAuthRouter } from './routes/localAuth';
 import { mediaRouter } from './routes/media';
 import { modelAuditRouter } from './routes/modelAudit';
 import { providersRouter } from './routes/providers';
@@ -46,6 +48,7 @@ import { redteamRouter } from './routes/redteam';
 import { tracesRouter } from './routes/traces';
 import { userRouter } from './routes/user';
 import versionRouter from './routes/version';
+import { type LocalAuthIdentity, localAuthService } from './services/localAuthService';
 import { promptCacheService } from './services/promptCacheService';
 import { defaultErrorHandler } from './utils/defaultErrorHandler';
 import { replyValidationError, sendError } from './utils/errors';
@@ -55,6 +58,7 @@ import type { Prompt, TestCase, TestSuite } from '../types/index';
 
 // JavaScript file extensions that need proper MIME type
 const JS_EXTENSIONS = new Set(['.js', '.mjs', '.cjs']);
+const SOCKET_AUTH_REVALIDATION_INTERVAL_MS = 30_000;
 
 // Express middleware limits
 const REQUEST_SIZE_LIMIT = '100mb';
@@ -119,6 +123,13 @@ export function findStaticDir(): string {
 export function createApp() {
   const app = express();
 
+  const trustedProxies = process.env.PROMPTFOO_TRUSTED_PROXY?.split(',')
+    .map((address) => address.trim())
+    .filter(Boolean);
+  if (trustedProxies?.length) {
+    app.set('trust proxy', trustedProxies);
+  }
+
   const staticDir = findStaticDir();
 
   app.use(cors());
@@ -126,6 +137,10 @@ export function createApp() {
   app.use(compression());
   app.use(express.json({ limit: REQUEST_SIZE_LIMIT }));
   app.use(express.urlencoded({ limit: REQUEST_SIZE_LIMIT, extended: true }));
+
+  app.use('/api/auth', localAuthRouter);
+  app.use('/api', createLocalAuthMiddleware());
+
   app.get('/api/openapi.json', async (_req, res) => {
     const { default: spec } = await import('../../site/static/openapi.json', {
       with: { type: 'json' },
@@ -387,7 +402,12 @@ export async function startServer(
     },
   });
 
+  const trustProxy = app.settings['trust proxy fn'] as (address: string, hop: number) => boolean;
+  io.use(createLocalAuthSocketMiddleware(localAuthService, (address) => trustProxy(address, 0)));
+  app.locals.socketIo = io;
+
   await runDbMigrations();
+  await localAuthService.initialize();
 
   const watcher = setupSignalWatcher(() => {
     const handleSignalUpdate = async () => {
@@ -454,9 +474,44 @@ export async function startServer(
   });
 
   io.on('connection', async (socket) => {
+    const localAuthIdentity = socket.data.localAuth as LocalAuthIdentity | undefined;
+    if (localAuthIdentity) {
+      await socket.join(`local-auth-session:${localAuthIdentity.sessionId}`);
+    }
     const latestEval = await Eval.latest();
     socket.emit('init', latestEval ? { evalId: latestEval.id } : null);
   });
+
+  let checkingSocketSessions = false;
+  const socketAuthValidationTimer = setInterval(() => {
+    if (!localAuthService.isEnabled || checkingSocketSessions) {
+      return;
+    }
+
+    checkingSocketSessions = true;
+    void Promise.all(
+      [...io.sockets.sockets.values()].map(async (socket) => {
+        const identity = socket.data.localAuth as LocalAuthIdentity | undefined;
+        if (identity && !(await localAuthService.isSessionActive(identity.sessionId, 'web'))) {
+          socket.disconnect(true);
+        }
+      }),
+    )
+      .catch((error) => {
+        logger.warn('Failed to revalidate Socket.IO authentication; disconnecting clients', {
+          error,
+        });
+        for (const socket of io.sockets.sockets.values()) {
+          if (socket.data.localAuth) {
+            socket.disconnect(true);
+          }
+        }
+      })
+      .finally(() => {
+        checkingSocketSessions = false;
+      });
+  }, SOCKET_AUTH_REVALIDATION_INTERVAL_MS);
+  socketAuthValidationTimer.unref();
 
   // Return a Promise that only resolves when the server shuts down
   // This keeps long-running commands (like `view`) running until SIGINT/SIGTERM
@@ -467,6 +522,7 @@ export async function startServer(
     };
 
     const safeCloseWatcher = () => {
+      clearInterval(socketAuthValidationTimer);
       try {
         watcher.close();
       } catch (err) {

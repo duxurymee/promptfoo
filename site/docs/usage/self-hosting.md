@@ -40,7 +40,7 @@ The self-hosted app is an Express server serving the web UI and API.
 - Built for individual or experimental usage
 - No multi-team support or role-based access control.
 - No support for horizontal scalability. Evaluation jobs live in each server's memory and multiple pods cannot share the SQLite database, so running more than one replica (for example in Kubernetes) will lead to "Job not found" errors.
-- No built-in authentication or SSO capabilities
+- Provides one local owner account, but no SSO, MFA, multi-user accounts, or role-based access control.
 
 For production deployments requiring horizontal scaling, shared databases, or multi-team support, see our [Enterprise platform](/docs/enterprise/).
 :::
@@ -66,16 +66,29 @@ docker pull ghcr.io/promptfoo/promptfoo:latest
 
 ### 2. Run the Container
 
-Run the container, mapping a local directory for data persistence:
+Create a strong bootstrap password in a file that the container's `promptfoo` user can read. Keep this file outside the data directory:
+
+```bash
+umask 077
+openssl rand -base64 32 | tr -d '\n' > ./promptfoo-auth-password
+```
+
+Run the container with the password file mounted read-only and a persistent data directory:
 
 ```bash
 docker run -d \
   --name promptfoo_container \
   -p 3000:3000 \
   -v /path/to/local_promptfoo:/home/promptfoo/.promptfoo \
+  --mount type=bind,src="$PWD/promptfoo-auth-password",dst=/run/secrets/promptfoo-auth-password,readonly \
+  -e PROMPTFOO_AUTH_REQUIRED=true \
+  -e PROMPTFOO_AUTH_INITIAL_USERNAME=owner \
+  -e PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE=/run/secrets/promptfoo-auth-password \
   -e OPENAI_API_KEY=sk-abc123 \
   ghcr.io/promptfoo/promptfoo:latest
 ```
+
+The password must be at least 16 characters. On Linux, set the mounted file's owner and permissions so only the container process can read it. `PROMPTFOO_AUTH_INITIAL_PASSWORD` is also supported for secret-manager environments, but the password-file option is preferred. The owner is created once in the persistent database; changing the bootstrap secret later does not change the stored password.
 
 :::info
 `~/.promptfoo/` is the default data directory.
@@ -89,7 +102,7 @@ docker run -d \
 - **`-v /path/to/local_promptfoo:/home/promptfoo/.promptfoo`**: Maps the container's data directory (`/home/promptfoo/.promptfoo`, containing `promptfoo.db`) to your local filesystem. Replace `/path/to/local_promptfoo` with your preferred host path (e.g., `./promptfoo_data`). **Data will be lost if this volume mapping is omitted.**
 - **`-e OPENAI_API_KEY=sk-abc123`**: Example of setting an environment variable. Add necessary API keys here so users can run evals directly from the web UI. Replace `sk-abc123` with your actual key.
 
-Access the UI at `http://localhost:3000`.
+Access the UI at `http://localhost:3000` and sign in with the bootstrap username and password. Plain HTTP is allowed only through loopback. Use HTTPS for remote access; if TLS terminates at a reverse proxy, set `PROMPTFOO_TRUSTED_PROXY` to that proxy's exact IP address or CIDR so the server can recognize forwarded HTTPS safely.
 
 ## Method 2: Using Docker Compose
 
@@ -97,7 +110,7 @@ For managing multi-container setups or defining configurations declaratively, us
 
 ### 1. Create `docker-compose.yml`
 
-Create a `docker-compose.yml` file in your project directory:
+Create a `docker-compose.yml` file in your project directory. Reuse the password file created in Method 1 and make sure the container user can read it:
 
 ```yaml title="docker-compose.yml"
 version: '3.8'
@@ -111,7 +124,14 @@ services:
       # Map host directory to container data directory for persistence
       # Create ./promptfoo_data on your host first!
       - ./promptfoo_data:/home/promptfoo/.promptfoo
+      # Keep the bootstrap password outside the persistent app data volume.
+      - ./promptfoo-auth-password:/run/secrets/promptfoo-auth-password:ro
     environment:
+      - PROMPTFOO_AUTH_REQUIRED=true
+      - PROMPTFOO_AUTH_INITIAL_USERNAME=owner
+      - PROMPTFOO_AUTH_INITIAL_PASSWORD_FILE=/run/secrets/promptfoo-auth-password
+      # Set this to the exact reverse proxy IP/CIDR when HTTPS terminates before the app.
+      # - PROMPTFOO_TRUSTED_PROXY=10.0.0.10
       # Optional: Adjust chunk size for large evals (See Troubleshooting)
       - PROMPTFOO_SHARE_CHUNK_SIZE=10
       # Add other necessary environment variables (e.g., API keys)
@@ -188,24 +208,41 @@ Keep `replicaCount: 1` (the default) as the self-hosted server uses a local SQLi
    cd promptfoo
    ```
 
-2. **Install the Chart:**
-   From the root of the cloned repository, install the chart using its local path. Provide a release name (e.g., `my-promptfoo`):
+2. **Create the bootstrap Secret:**
+
+   Create a strong password file with at least 16 characters, then store it in a Kubernetes Secret:
+
    ```bash
-   # Install using the default values
-   helm install my-promptfoo ./helm/chart/promptfoo
+   umask 077
+   openssl rand -base64 32 | tr -d '\n' > ./promptfoo-auth-password
+   kubectl create secret generic promptfoo-auth \
+     --from-literal=username=owner \
+     --from-file=password=./promptfoo-auth-password
    ```
+
+   The chart's default configuration requires local authentication and refuses to render until `auth.bootstrapSecret.name` references an existing Secret. It reads username and password through `secretKeyRef`; credentials do not belong in Helm values or command-line `--set` arguments.
 
 ### Configuration
 
 The Helm chart uses PersistentVolumeClaims (PVCs) for data persistence. By default, it creates a PVC named `promptfoo` requesting 1Gi of storage using the default StorageClass.
 
-Customize the installation using a `values.yaml` file or `--set` flags.
+Customize the installation using a `values.yaml` file or `--set` flags. The default Secret name is `promptfoo-auth`; set `auth.bootstrapSecret.name` if you choose another name.
 
 **Example (`my-values.yaml`):**
 
 ```yaml title="my-values.yaml"
 image:
   tag: v0.54.0 # Pin to a specific version
+
+auth:
+  required: true
+  disable: false
+  bootstrapSecret:
+    name: promptfoo-auth
+    usernameKey: username
+    passwordKey: password
+  # Exact TLS-terminating proxy IP/CIDR; omit when the app itself serves HTTPS.
+  trustedProxy: ''
 
 persistentVolumeClaims:
   - name: promptfoo
@@ -238,10 +275,13 @@ Install with custom values:
 helm install my-promptfoo ./helm/chart/promptfoo -f my-values.yaml
 ```
 
+For remote access, expose the service through HTTPS. If TLS terminates at an ingress or reverse proxy, set `auth.trustedProxy` to that proxy's exact IP address or CIDR so forwarded HTTPS headers are trusted only from that proxy.
+
 Or use `--set` for quick changes:
 
 ```bash
-# Ensure you are in the root of the cloned promptfoo repository
+# Ensure you are in the root of the cloned promptfoo repository. Authentication
+# still requires auth.bootstrapSecret.name in a values file.
 helm install my-promptfoo ./helm/chart/promptfoo \
   --set image.tag=0.109.1 \
   --set service.type=NodePort
@@ -252,6 +292,8 @@ Refer to the [chart's `values.yaml`](https://github.com/promptfoo/promptfoo/blob
 ### Persistence Considerations
 
 Ensure your Kubernetes cluster has a default StorageClass configured, or explicitly specify a `storageClassName` in your values that supports `ReadWriteOnce` access mode for the PVC.
+
+The initial owner and active sessions are stored in this persistent database. Keep the PVC mounted across restarts. Rotating the Kubernetes Secret after the first initialization does not change the owner password; use `promptfoo auth local reset-password` on the host/container with access to the same database to recover the account. Set `auth.disable: true` only as an explicit break-glass option.
 
 ## Alternative: Building from Source
 
@@ -323,7 +365,19 @@ Remember to include the volume mount (`-v`) for data persistence.
 
 ## Configuring the CLI
 
-When self-hosting, configure the `promptfoo` CLI to communicate with your instance instead of the default cloud service. This is necessary for commands like `promptfoo share`.
+For an auth-enabled instance, sign in to the CLI against the same owner account used by the Web UI:
+
+```sh
+promptfoo auth local login --host https://promptfoo.example.com
+promptfoo auth local whoami
+promptfoo auth local logout
+```
+
+The password prompt masks input. The CLI stores only its opaque session token, host, and username in the global Promptfoo config with owner-only file permissions. Logging out removes the token but keeps the instance marked as requiring authentication. Run `promptfoo auth local reset-password` on the server host or container with access to the same database to reset the owner password; this revokes all existing sessions. Keep using `promptfoo auth login` for the separate Promptfoo Cloud API-key account.
+
+The local CLI session checks access before protected CLI commands run. Evaluations still execute on the machine running the CLI. The CLI token does not create a Web UI cookie or authorize business API calls.
+
+For an auth-disabled instance, configure the `promptfoo` CLI to communicate with it instead of the default cloud service. This is necessary for commands like `promptfoo share`. The sharing instructions below apply only when local authentication is disabled; auth-required deployments protect business API calls with the Web session, so use the authenticated Web UI for server-side operations.
 
 Set these environment variables before running `promptfoo` commands:
 

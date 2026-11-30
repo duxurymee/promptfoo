@@ -44,4 +44,5 @@ export const ROUTES = {
   MEDIA: '/media',
   MEDIA_DETAIL: (hash: string) => `/media?hash=${encodeURIComponent(hash)}`,
   LOGIN: '/login',
+  CLOUD_LOGIN: '/cloud-login',
 } as const;

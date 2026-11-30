@@ -1,5 +1,6 @@
 import { relations, sql } from 'drizzle-orm';
 import {
+  check,
   index,
   integer,
   primaryKey,
@@ -50,6 +51,49 @@ export const tagsTable = sqliteTable(
   (table) => ({
     nameIdx: index('tags_name_idx').on(table.name),
     uniqueNameValue: uniqueIndex('tags_name_value_unique').on(table.name, table.value),
+  }),
+);
+
+// ------------ Local single-user authentication ------------
+
+export const localAuthOwnerTable = sqliteTable(
+  'local_auth_owner',
+  {
+    id: text('id').primaryKey(),
+    username: text('username').notNull().unique(),
+    passwordHash: text('password_hash').notNull(),
+    failedLoginCount: integer('failed_login_count').notNull().default(0),
+    lockoutLevel: integer('lockout_level').notNull().default(0),
+    lockedUntil: integer('locked_until'),
+    createdAt: integer('created_at').notNull(),
+    updatedAt: integer('updated_at').notNull(),
+  },
+  (table) => ({
+    singletonCheck: check('local_auth_owner_singleton_check', sql`${table.id} = 'owner'`),
+  }),
+);
+
+export const localAuthSessionsTable = sqliteTable(
+  'local_auth_sessions',
+  {
+    id: text('id').primaryKey(),
+    ownerId: text('owner_id')
+      .notNull()
+      .references(() => localAuthOwnerTable.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull(),
+    audience: text('audience').notNull(),
+    createdAt: integer('created_at').notNull(),
+    lastActivityAt: integer('last_activity_at').notNull(),
+    expiresAt: integer('expires_at').notNull(),
+    revokedAt: integer('revoked_at'),
+  },
+  (table) => ({
+    tokenHashUnique: uniqueIndex('local_auth_sessions_token_hash_unique').on(table.tokenHash),
+    expiresAtIdx: index('local_auth_sessions_expires_at_idx').on(table.expiresAt),
+    audienceCheck: check(
+      'local_auth_sessions_audience_check',
+      sql`${table.audience} IN ('web', 'cli')`,
+    ),
   }),
 );
 

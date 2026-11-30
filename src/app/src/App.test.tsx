@@ -17,6 +17,10 @@ vi.mock('./components/PageShell', () => ({
     </div>
   ),
 }));
+vi.mock('./components/AuthGuard', async () => {
+  const { Outlet } = await vi.importActual<typeof import('react-router')>('react-router');
+  return { default: () => <Outlet /> };
+});
 vi.mock('./hooks/useTelemetry', () => ({
   useTelemetry: () => ({ recordEvent }),
 }));
@@ -27,6 +31,7 @@ vi.mock('./pages/evals/page', () => ({ default: () => <div>EvalsIndexPage</div> 
 vi.mock('./pages/history/page', () => ({ default: () => <div>HistoryPage</div> }));
 vi.mock('./pages/launcher/page', () => ({ default: () => <div>LauncherPage</div> }));
 vi.mock('./pages/login', () => ({ default: () => <div>LoginPage</div> }));
+vi.mock('./pages/cloud-login', () => ({ default: () => <div>CloudLoginPage</div> }));
 vi.mock('./pages/media/page', () => ({ default: () => <div>MediaPage</div> }));
 vi.mock('./pages/model-audit-latest/page', () => ({
   default: () => <div>ModelAuditLatestPage</div>,
@@ -86,16 +91,21 @@ describe.each(['', '/promptfoo'])('App routes with basename "%s"', (basename) =>
     ['/reports', 'ReportPage'],
     ['/setup', 'EvalCreatorPage'],
     ['/login', 'LoginPage'],
+    ['/cloud-login', 'CloudLoginPage'],
     ['/launcher', 'NotFoundPage'],
     ['/unknown', 'NotFoundPage'],
     ['/eval/example/extra', 'NotFoundPage'],
   ])('renders the production route %s', async (path, page) => {
     const activeRouter = renderRoute(path, basename);
     expect(await screen.findByText(page)).toBeInTheDocument();
-    expect(screen.getByTestId('page-shell')).toBeInTheDocument();
+    if (path !== '/login' && path !== '/cloud-login') {
+      expect(screen.getByTestId('page-shell')).toBeInTheDocument();
+    }
     expect(activeRouter.state.location.pathname).toBe(basename + path);
     expect(activeRouter.state.errors).toBeNull();
-    expect(recordEvent).toHaveBeenCalledWith('webui_page_view', { path });
+    if (path !== '/login' && path !== '/cloud-login') {
+      expect(recordEvent).toHaveBeenCalledWith('webui_page_view', { path });
+    }
   });
 
   it.each([

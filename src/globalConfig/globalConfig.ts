@@ -13,10 +13,14 @@ import type { GlobalConfig } from '../configTypes';
 
 const CONFIG_FILE_MODE = 0o600;
 
+function hasStoredCredential(config: GlobalConfig): boolean {
+  return Boolean(config.cloud?.apiKey || config.localAuth?.token);
+}
+
 export function writeGlobalConfig(config: GlobalConfig): void {
   const file = path.join(getConfigDirectoryPath(true), 'promptfoo.yaml');
   const contents = yaml.dump(config);
-  if (process.platform === 'win32' || !config.cloud?.apiKey) {
+  if (process.platform === 'win32' || !hasStoredCredential(config)) {
     fs.writeFileSync(file, contents, { mode: CONFIG_FILE_MODE });
     return;
   }
@@ -62,7 +66,7 @@ export function readGlobalConfig(): GlobalConfig {
     const fd = fs.openSync(configFilePath, 'r');
     try {
       globalConfig = (loadYaml(fs.readFileSync(fd, 'utf-8')) as GlobalConfig) || {};
-      if (process.platform !== 'win32' && globalConfig.cloud?.apiKey) {
+      if (process.platform !== 'win32' && hasStoredCredential(globalConfig)) {
         restrictLegacyConfig(fd);
       }
     } finally {

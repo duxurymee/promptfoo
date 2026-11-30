@@ -14,6 +14,7 @@ const ROUTE_PREFIXES = new Map([
   ['src/server/routes/blobs.ts', '/api/blobs'],
   ['src/server/routes/configs.ts', '/api/configs'],
   ['src/server/routes/eval.ts', '/api/eval'],
+  ['src/server/routes/localAuth.ts', '/api/auth'],
   ['src/server/routes/media.ts', '/api/media'],
   ['src/server/routes/modelAudit.ts', '/api/model-audit'],
   ['src/server/routes/providers.ts', '/api/providers'],
@@ -181,6 +182,24 @@ describe('server OpenAPI generation', () => {
       listBlobLibraryOperation?.responses['200']?.content?.['application/json']?.schema?.properties
         ?.data?.properties?.items?.items?.properties?.hash,
     ).toEqual(expect.objectContaining({ pattern: '^[A-Fa-f0-9]{64}$', type: 'string' }));
+  });
+
+  it('documents the separate web and CLI local-auth endpoints', () => {
+    const paths = createServerOpenApiDocument().paths ?? {};
+
+    expect(paths['/api/auth/session']?.get?.responses?.['200']).toBeDefined();
+    expect(paths['/api/auth/login']?.post?.requestBody).toBeDefined();
+    expect(paths['/api/auth/login']?.post?.responses?.['200']).toBeDefined();
+    expect(paths['/api/auth/logout']?.post?.responses?.['200']).toBeDefined();
+    expect(paths['/api/auth/cli/login']?.post?.requestBody).toBeDefined();
+    expect(paths['/api/auth/cli/login']?.post?.responses?.['200']).toBeDefined();
+    expect(paths['/api/auth/cli/session']?.get?.responses?.['200']).toBeDefined();
+    expect(paths['/api/auth/cli/logout']?.post?.responses?.['200']).toBeDefined();
+
+    const cliLoginSchema = (paths['/api/auth/cli/login']?.post?.responses?.['200'] as any).content[
+      'application/json'
+    ].schema;
+    expect(cliLoginSchema.properties.token).toMatchObject({ type: 'string', minLength: 40 });
   });
 
   it('emits representative inline DTO schemas', () => {

@@ -1,256 +1,156 @@
-import { useActionState, useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import logoPanda from '@app/assets/logo.svg';
 import { Button } from '@app/components/ui/button';
 import { Card } from '@app/components/ui/card';
 import { HelperText } from '@app/components/ui/helper-text';
-import {
-  KeyIcon,
-  OpenInNewIcon,
-  VisibilityIcon,
-  VisibilityOffIcon,
-} from '@app/components/ui/icons';
 import { Input } from '@app/components/ui/input';
 import { Label } from '@app/components/ui/label';
 import { Spinner } from '@app/components/ui/spinner';
+import { EVAL_ROUTES, ROUTES } from '@app/constants/routes';
 import { usePageMeta } from '@app/hooks/usePageMeta';
-import { cn } from '@app/lib/utils';
-import { useUserStore } from '@app/stores/userStore';
-import { callApi } from '@app/utils/api';
-import { useLocation, useNavigate } from 'react-router';
+import { useLocalAuthStore } from '@app/stores/localAuthStore';
+import { Link, useLocation, useNavigate } from 'react-router';
 
-interface LoginState {
-  success: boolean;
-  error?: string;
-  email?: string;
-}
-
-function decodeRedirect(value: string): string | null {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
-  }
-}
-
-async function loginAction(_prevState: LoginState, formData: FormData): Promise<LoginState> {
-  const apiKey = formData.get('apiKey') as string;
-  const customUrl = formData.get('customUrl') as string;
-
-  // Validation
-  if (!apiKey?.trim()) {
-    return { success: false, error: 'Please enter your API key' };
+function getSafeRedirect(search: string): string {
+  const redirect = new URLSearchParams(search).get('redirect');
+  if (!redirect || !redirect.startsWith('/') || redirect.includes('\\')) {
+    return EVAL_ROUTES.ROOT;
   }
 
   try {
-    const response = await callApi('/user/login', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        apiKey: apiKey.trim(),
-        apiHost: customUrl || undefined,
-      }),
-    });
-
-    if (response.ok) {
-      const data = await response.json();
-      return { success: true, email: data.user.email };
+    const url = new URL(redirect, window.location.origin);
+    if (url.origin === window.location.origin && !redirect.startsWith('//')) {
+      return `${url.pathname}${url.search}${url.hash}`;
     }
-
-    const errorData = await response.json().catch(() => ({}));
-    return {
-      success: false,
-      error: errorData.error || 'Authentication failed. Please check your API key.',
-    };
   } catch {
-    return { success: false, error: 'Network error. Please check your connection and try again.' };
+    // Use the default route for malformed or unsafe redirect values.
   }
+
+  return EVAL_ROUTES.ROOT;
 }
 
 export default function LoginPage() {
-  const [state, formAction, isPending] = useActionState(loginAction, { success: false });
-  const [showApiKey, setShowApiKey] = useState(false);
-  const navigate = useNavigate();
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const authRequired = useLocalAuthStore((state) => state.authRequired);
+  const authenticated = useLocalAuthStore((state) => state.authenticated);
+  const isLoading = useLocalAuthStore((state) => state.isLoading);
+  const fetchSession = useLocalAuthStore((state) => state.fetchSession);
+  const login = useLocalAuthStore((state) => state.login);
   const location = useLocation();
-  const { email, isLoading, setEmail, fetchEmail } = useUserStore();
+  const navigate = useNavigate();
+  const redirect = getSafeRedirect(location.search);
 
   usePageMeta({
-    title: 'Login to Promptfoo',
-    description: 'Sign in to access your Promptfoo workspace',
+    title: 'Sign in to Promptfoo',
+    description: 'Sign in to your self-hosted Promptfoo instance',
   });
 
   useEffect(() => {
-    fetchEmail();
-  }, [fetchEmail]);
-
-  const handleRedirect = useCallback(() => {
-    // Handle special case where redirect URL contains query parameters
-    // e.g., ?redirect=/some-page?param1=value1&param2=value2
-    const searchStr = location.search;
-    const redirectMatch = searchStr.match(/[?&]redirect=([^&]*(?:&[^=]*=[^&]*)*)/);
-    let redirect = null;
-
-    if (redirectMatch) {
-      redirect = decodeRedirect(redirectMatch[1]);
-    } else {
-      const params = new URLSearchParams(searchStr);
-      redirect = params.get('redirect');
+    if (isLoading) {
+      void fetchSession();
     }
+  }, [fetchSession, isLoading]);
 
-    if (redirect && redirect.startsWith('/') && !redirect.startsWith('//')) {
-      navigate(redirect);
-    } else {
-      navigate('/');
-    }
-  }, [location.search, navigate]);
-
-  // Handle successful login
   useEffect(() => {
-    if (state.success && state.email) {
-      setEmail(state.email);
-      handleRedirect();
+    if (!isLoading && (!authRequired || authenticated)) {
+      navigate(redirect, { replace: true });
     }
-  }, [state.success, state.email, setEmail, handleRedirect]);
+  }, [authRequired, authenticated, isLoading, navigate, redirect]);
 
-  // Redirect if already logged in
-  useEffect(() => {
-    if (!isLoading && email) {
-      handleRedirect();
+  async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setError(null);
+    setIsSubmitting(true);
+    const success = await login(username, password);
+    setIsSubmitting(false);
+    if (success) {
+      navigate(redirect, { replace: true });
+    } else {
+      setError('Unable to sign in. Check your username and password, then try again.');
     }
-  }, [isLoading, email, handleRedirect]);
+  }
 
-  if (isLoading || email) {
+  if (isLoading || !authRequired || authenticated) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
+      <div className="flex min-h-screen items-center justify-center" role="status">
         <Spinner size="lg" />
       </div>
     );
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <main className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="w-full max-w-md">
         <Card className="p-8">
-          {/* Logo and Header */}
           <div className="mb-8 flex flex-col items-center space-y-4 text-center">
             <div className="flex items-center gap-2">
               <img src={logoPanda} alt="Promptfoo" className="size-10" />
               <h1 className="text-2xl font-semibold tracking-tight">promptfoo</h1>
             </div>
-
-            <h2 className="text-xl text-foreground">
-              {new URLSearchParams(location.search).get('type') === 'report'
-                ? 'View Report'
-                : 'Welcome to Promptfoo'}
-            </h2>
-
+            <h2 className="text-xl text-foreground">Sign in to your instance</h2>
             <p className="max-w-sm text-sm text-muted-foreground">
-              Enter your API token to authenticate.
-              {!new URLSearchParams(location.search).get('type') && (
-                <>
-                  {' '}
-                  Don't have one?{' '}
-                  <a
-                    href="https://promptfoo.app/welcome"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-primary underline underline-offset-2 hover:no-underline"
-                  >
-                    Generate your token here
-                  </a>
-                </>
-              )}
+              Use the owner account configured by your deployment administrator.
             </p>
           </div>
 
-          {/* Form */}
-          <form action={formAction} noValidate>
+          <form onSubmit={handleSubmit}>
             <div className="space-y-4">
-              {/* API Key Field */}
               <div className="space-y-2">
-                <Label htmlFor="apiKey">API Key</Label>
-                <div className="relative">
-                  <div className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">
-                    <KeyIcon className="size-4" />
-                  </div>
-                  <Input
-                    id="apiKey"
-                    name="apiKey"
-                    type={showApiKey ? 'text' : 'password'}
-                    required
-                    autoFocus
-                    autoComplete="new-password"
-                    disabled={isPending}
-                    className={cn(
-                      'pl-10 pr-10',
-                      state.error && 'border-destructive focus-visible:ring-destructive',
-                    )}
-                  />
-                  <button
-                    type="button"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                    onClick={() => setShowApiKey(!showApiKey)}
-                    aria-label="toggle API key visibility"
-                  >
-                    {showApiKey ? (
-                      <VisibilityOffIcon className="size-4" />
-                    ) : (
-                      <VisibilityIcon className="size-4" />
-                    )}
-                  </button>
-                </div>
-                {state.error && <HelperText error>{state.error}</HelperText>}
-              </div>
-
-              {/* API Host Field */}
-              <div className="space-y-2">
-                <Label htmlFor="customUrl">API Host</Label>
+                <Label htmlFor="username">Username</Label>
                 <Input
-                  id="customUrl"
-                  name="customUrl"
-                  type="url"
-                  defaultValue="https://www.promptfoo.app"
-                  disabled={isPending}
+                  id="username"
+                  name="username"
+                  type="text"
+                  autoComplete="username"
+                  autoFocus
+                  required
+                  disabled={isSubmitting}
+                  value={username}
+                  onChange={(event) => setUsername(event.target.value)}
                 />
-                <p className="text-xs text-muted-foreground">
-                  Change this for private cloud or on-premise deployments
-                </p>
               </div>
-
-              {/* Submit Button */}
-              <Button type="submit" className="w-full" size="lg" disabled={isPending}>
-                {isPending ? (
+              <div className="space-y-2">
+                <Label htmlFor="password">Password</Label>
+                <Input
+                  id="password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  disabled={isSubmitting}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                />
+                {error && (
+                  <HelperText error role="alert">
+                    {error}
+                  </HelperText>
+                )}
+              </div>
+              <Button type="submit" className="w-full" size="lg" disabled={isSubmitting}>
+                {isSubmitting ? (
                   <>
                     <Spinner size="sm" />
-                    <span className="sr-only">Signing in...</span>
+                    <span>Signing in…</span>
                   </>
                 ) : (
-                  'Sign In'
+                  'Sign in'
                 )}
               </Button>
             </div>
           </form>
 
-          {/* Help Section */}
-          <div className="mt-8 border-t border-border pt-6">
-            <div className="flex flex-col items-center space-y-2 text-center">
-              <p className="text-sm text-muted-foreground">Don't have an API key?</p>
-
-              <a
-                href="https://promptfoo.app/welcome"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
-              >
-                Get your API key
-                <OpenInNewIcon className="size-4" />
-              </a>
-            </div>
+          <div className="mt-8 border-t border-border pt-6 text-center">
+            <Link to={ROUTES.CLOUD_LOGIN} className="text-sm text-primary hover:underline">
+              Sign in with a Promptfoo Cloud API key
+            </Link>
           </div>
         </Card>
       </div>
-    </div>
+    </main>
   );
 }

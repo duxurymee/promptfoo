@@ -43,6 +43,18 @@ service:
 
 domainName: 'promptfoo.example.com'
 
+# Local owner authentication is required for the self-hosted chart by default.
+# Create this Kubernetes Secret before installing the chart; never put a password here.
+auth:
+  required: true
+  disable: false
+  bootstrapSecret:
+    name: promptfoo-auth
+    usernameKey: username
+    passwordKey: password
+  # Set to the exact TLS-terminating proxy IP/CIDR when the app receives HTTPS via HTTP.
+  trustedProxy: ''
+
 resources:
   limits:
     cpu: 100m

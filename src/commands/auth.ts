@@ -17,6 +17,7 @@ import {
 import { fetchWithProxy } from '../util/fetch/index';
 import { sanitizeUrlForLogging } from '../util/sanitizer';
 import { BrowserBehavior, openAuthBrowser } from '../util/server';
+import { authLocalCommand } from './authLocal';
 import type { Command } from 'commander';
 
 type LoginCommandOptions = {
@@ -473,4 +474,6 @@ export function authCommand(program: Command) {
         process.exitCode = 1;
       }
     });
+
+  authLocalCommand(authCommand);
 }

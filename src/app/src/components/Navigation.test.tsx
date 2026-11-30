@@ -1,5 +1,6 @@
 import { TooltipProvider } from '@app/components/ui/tooltip';
 import { MODEL_AUDIT_ROUTES, REDTEAM_ROUTES, ROUTES } from '@app/constants/routes';
+import { useLocalAuthStore } from '@app/stores/localAuthStore';
 import { mockMatchMedia, restoreBrowserMocks } from '@app/tests/browserMocks';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
@@ -92,6 +93,27 @@ describe('Navigation', () => {
     expect(screen.getByText('Prompts')).toBeInTheDocument();
     expect(screen.getByText('Datasets')).toBeInTheDocument();
     expect(screen.getByText('History')).toBeInTheDocument();
+  });
+
+  it('shows sign out for an authenticated local owner and clears that session', async () => {
+    useLocalAuthStore.setState({
+      authRequired: true,
+      authenticated: true,
+      username: 'owner',
+      isLoading: false,
+    });
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ success: true }), { status: 200 }),
+    );
+
+    renderNavigation();
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Sign out' }));
+
+    await waitFor(() => expect(useLocalAuthStore.getState().authenticated).toBe(false));
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/api/auth/logout',
+      expect.objectContaining({ method: 'POST', credentials: 'same-origin' }),
+    );
   });
 
   it('keeps a compact results label available for very narrow screens', () => {

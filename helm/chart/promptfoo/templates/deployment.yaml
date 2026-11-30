@@ -1,3 +1,6 @@
+{{- if and .Values.auth.required (not .Values.auth.disable) (empty .Values.auth.bootstrapSecret.name) }}
+{{- fail "auth.bootstrapSecret.name is required when auth.required is true and auth.disable is false" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -48,9 +51,29 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
           env:
             - name: PROMPTFOO_REMOTE_API_BASE_URL
-              value: http://localhost:3000 
+              value: http://localhost:3000
             - name: PROMPTFOO_REMOTE_APP_BASE_URL
               value: http://localhost:3000
+            - name: PROMPTFOO_AUTH_REQUIRED
+              value: {{ .Values.auth.required | quote }}
+            - name: PROMPTFOO_AUTH_DISABLE
+              value: {{ .Values.auth.disable | quote }}
+            {{- if and .Values.auth.required (not .Values.auth.disable) }}
+            - name: PROMPTFOO_AUTH_INITIAL_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "auth.bootstrapSecret.name is required" .Values.auth.bootstrapSecret.name | quote }}
+                  key: {{ .Values.auth.bootstrapSecret.usernameKey | quote }}
+            - name: PROMPTFOO_AUTH_INITIAL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.bootstrapSecret.name | quote }}
+                  key: {{ .Values.auth.bootstrapSecret.passwordKey | quote }}
+            {{- end }}
+            {{- with .Values.auth.trustedProxy }}
+            - name: PROMPTFOO_TRUSTED_PROXY
+              value: {{ . | quote }}
+            {{- end }}
           {{- with .Values.volumeMounts }}
           volumeMounts:
             {{- toYaml . | nindent 12 }}

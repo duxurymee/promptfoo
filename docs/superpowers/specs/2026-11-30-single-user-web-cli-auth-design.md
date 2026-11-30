@@ -1,6 +1,6 @@
 # Single-user Web and CLI authentication
 
-**Status:** Proposed for review  
+**Status:** Approved for implementation
 **Date:** 2026-11-30
 
 ## Intent
@@ -126,6 +126,11 @@ itself.
   revokes the current session and disconnects its Socket.IO connections; expiry
   is checked on each handshake and protected request. An explicit password
   rotation revokes every session.
+- The authentication service applies account-specific failed-login backoff,
+  beginning after five consecutive failures at 60 seconds and doubling up to a
+  15-minute maximum. A successful login resets the counter. Concurrent scrypt
+  derivations are capped at four. This is a login-specific control, not a
+  general route-throttling middleware.
 - Remote login requires HTTPS. HTTP is allowed only for loopback development.
   Deployments behind a TLS-terminating proxy must opt into a specific trusted
   proxy configuration; the app does not trust arbitrary forwarded headers.
@@ -182,7 +187,7 @@ by this change.
 - Docker/Helm deployment instructions explain secret provisioning and persistent
   database storage without documenting a default password.
 
-## Implementation calls still subject to review
+## Approved implementation calls
 
 - The proposed CLI model authenticates a CLI running on another machine against
   the deployed instance, while the command itself still executes locally. This
@@ -194,6 +199,6 @@ by this change.
   Users with access to the same OS account can read it; full CLI credential
   protection through an OS keychain is outside this iteration.
 - The repository's `src/server/AGENTS.md` says not to add rate-limiting or
-  request-throttling middleware to local server routes. This leaves the remote
-  password endpoint dependent on HTTPS, scrypt cost, and deployment ingress
-  controls unless the owner explicitly approves an auth-specific exception.
+  request-throttling middleware to local server routes. The user approved an
+  auth-specific lockout in the authentication service; no generic route
+  middleware is added. Deployment ingress may add another layer of protection.

@@ -89,7 +89,7 @@ describe('ReportPage', () => {
 
     expect(navigate).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledWith(
-      `/login?type=report&redirect=${window.location.pathname}${window.location.search}`,
+      `/cloud-login?type=report&redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`,
     );
   });
 

@@ -15,6 +15,7 @@ import { generateDatasetCommand } from './commands/generate/dataset';
 import { importCommand } from './commands/import';
 import { initCommand } from './commands/init';
 import { listCommand } from './commands/list';
+import { LocalAuthGateError, registerLocalAuthGate } from './commands/localAuthGate';
 import { logsCommand } from './commands/logs';
 import { mcpCommand } from './commands/mcp/index';
 import { modelScanCommand } from './commands/modelScan';
@@ -122,6 +123,7 @@ async function main() {
   redteamPluginsCommand(redteamBaseCommand);
   // Add common options to all commands recursively
   addCommonOptionsRecursively(program);
+  registerLocalAuthGate(program);
 
   program.hook('postAction', async () => {
     printErrorInformation(cliState.errorLogFile, cliState.debugLogFile);
@@ -151,6 +153,9 @@ if (isMain) {
     await main();
   } catch (error) {
     mainError = error;
+    if (error instanceof LocalAuthGateError) {
+      logger.error(error.message);
+    }
     if (error instanceof ConfigResolutionError) {
       logConfigResolutionError(error);
     }
@@ -182,7 +187,8 @@ if (isMain) {
       mainError instanceof ConfigResolutionError ||
       mainError instanceof EmailValidationError ||
       mainError instanceof ServerError ||
-      mainError instanceof EvalRunError
+      mainError instanceof EvalRunError ||
+      mainError instanceof LocalAuthGateError
     ) {
       // User-facing message has already been rendered.
     } else if (libsqlBindingErrorMessage) {

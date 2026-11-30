@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 
 import { Spinner } from '@app/components/ui/spinner';
+import { ROUTES } from '@app/constants/routes';
 import { usePageMeta } from '@app/hooks/usePageMeta';
 import { useUserStore } from '@app/stores/userStore';
 import { useNavigate, useSearchParams } from 'react-router';
@@ -23,7 +24,9 @@ export default function ReportPage() {
 
   useEffect(() => {
     if (!isLoading && !email) {
-      navigate(`/login?type=report&redirect=${window.location.pathname}${window.location.search}`);
+      navigate(
+        `${ROUTES.CLOUD_LOGIN}?type=report&redirect=${encodeURIComponent(window.location.pathname + window.location.search)}`,
+      );
     }
   }, [isLoading, email, navigate]);
 
