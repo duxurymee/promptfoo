@@ -23,6 +23,7 @@ import { cloudConfig } from '../globalConfig/cloud';
 import logger, { getLogLevel } from '../logger';
 import { runDbMigrations } from '../migrate';
 import Eval from '../models/eval';
+import { formatEvaluationProgressEvent } from '../progress/streamProgress';
 import { providerRegistry } from '../providers/providerRegistry';
 import { neverGenerateRemote } from '../redteam/remoteGeneration';
 import { createShareableUrl, isSharingEnabled } from '../share';
@@ -795,7 +796,7 @@ async function doEvalWithEnv(
     const options: InternalEvaluateOptions = {
       ...safeEvaluateOptions,
       showProgressBar:
-        getLogLevel() === 'debug'
+        cmdObj.streamProgress || getLogLevel() === 'debug'
           ? false
           : cmdObj.progressBar === undefined
             ? evaluateOptions.showProgressBar === undefined
@@ -970,6 +971,9 @@ async function doEvalWithEnv(
 
       ret = await evaluate(testSuite, evalRecord, {
         ...options,
+        ...(cmdObj.streamProgress && {
+          onProgressEvent: (event) => logger.info(formatEvaluationProgressEvent(event)),
+        }),
         restorePromptColumns: Boolean(resumeEval),
         filterRange: hasScenarios || resumeEval ? filterRange : undefined,
         abortSignal: evaluateOptions.abortSignal,

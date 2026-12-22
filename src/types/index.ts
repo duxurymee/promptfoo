@@ -131,6 +131,7 @@ export const CommandLineOptionsSchema = z.object({
   share: z.boolean().optional(),
   noShare: z.boolean().optional(),
   progressBar: z.boolean().optional(),
+  streamProgress: z.boolean().optional(),
   watch: z.boolean().optional(),
   safeMode: z.boolean().optional(),
   filterErrorsOnly: z.string().optional(),

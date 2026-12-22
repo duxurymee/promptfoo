@@ -2145,6 +2145,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   rateLimitRegistry: RateLimitRegistry | undefined;
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
+  private readonly pendingProgressUpdates = new Set<string>();
   private readonly retryErrorResultIds = new Set(
     cliState.retryMode ? cliState._retryErrorResultIds : [],
   );
@@ -2288,6 +2289,58 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
 
     if (row.tokenUsage) {
       accumulateResponseTokenUsage(this.stats.tokenUsage, { tokenUsage: row.tokenUsage });
+    }
+  }
+
+  private reportProgress(
+    row: EvaluateResult,
+    completed: number,
+    total: number,
+    options: { timeout?: boolean; update?: boolean } = {},
+  ): void {
+    if (!this.options.onProgressEvent) {
+      return;
+    }
+    const status = options.timeout
+      ? 'timeout'
+      : row.success
+        ? 'pass'
+        : row.failureReason === ResultFailureReason.ERROR
+          ? 'error'
+          : 'fail';
+    const error = row.error || (row.success ? undefined : row.gradingResult?.reason);
+    const provisional = Boolean(
+      !options.update &&
+        row.failureReason !== ResultFailureReason.ERROR &&
+        row.testCase.assert?.some((assertion) =>
+          ['select-best', 'max-score'].includes(assertion.type ?? ''),
+        ),
+    );
+    if (provisional) {
+      this.pendingProgressUpdates.add(getResultIndexKey(row));
+    }
+    this.options.onProgressEvent({
+      completed,
+      total,
+      testIndex: row.testIdx,
+      promptIndex: row.promptIdx,
+      status,
+      score: row.score,
+      latencyMs: row.latencyMs,
+      ...(error && { error }),
+      phase: options.update ? 'update' : 'result',
+      ...(provisional && { provisional: true }),
+    });
+  }
+
+  private async reportComparisonProgress(completed: number, total: number): Promise<void> {
+    if (!this.options.onProgressEvent || this.pendingProgressUpdates.size === 0) {
+      return;
+    }
+    for (const row of await this.store.readResults()) {
+      if (this.pendingProgressUpdates.delete(getResultIndexKey(row))) {
+        this.reportProgress(this.store.toEvaluateResult(row), completed, total, { update: true });
+      }
     }
   }
 
@@ -2520,6 +2573,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       }
 
       await this.persistEvalRow(row);
+      this.reportProgress(row, context.numComplete, context.runEvalOptionsLength);
 
       const metrics = context.prompts[row.promptIdx].metrics;
       invariant(metrics, 'Expected prompt.metrics to be set');
@@ -2678,6 +2732,9 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
 
     context.numComplete++;
+    this.reportProgress(timeoutResult, context.numComplete, context.runEvalOptionsLength, {
+      timeout: true,
+    });
     context.options.progressCallback?.(
       context.numComplete,
       context.runEvalOptionsLength,
@@ -3709,6 +3766,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     runEvalOptions: RunEvalOptions[];
     startTime: number;
   }) {
+    let completed = processedIndices.size;
     for (let i = 0; i < runEvalOptions.length; i++) {
       if (processedIndices.has(i)) {
         continue;
@@ -3717,6 +3775,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       const timeoutResult = createMaxDurationTimeoutResult(evalStep, maxEvalTimeMs, startTime);
       this.trackFinalJsonlResult(timeoutResult);
       await this.store.appendResult(timeoutResult);
+      this.reportProgress(timeoutResult, ++completed, runEvalOptions.length, { timeout: true });
       this.stats.errors++;
       const { metrics } = prompts[evalStep.promptIdx];
       if (metrics) {
@@ -4082,6 +4141,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         prompts,
       });
     }
+
+    await this.reportComparisonProgress(processingContext.numComplete, runEvalOptions.length);
 
     await this.finalizeEvaluation({
       assertionTypes,
