@@ -31,7 +31,7 @@ import { maybeEmitAzureOpenAiWarning } from '../providers/azure/warnings';
 import { providerRegistry } from '../providers/providerRegistry';
 import { isPromptfooSampleTarget } from '../providers/shared';
 import { redteamProviderManager } from '../redteam/providers/shared';
-import { RateLimitRegistry } from '../scheduler';
+import { RateLimitRegistry, sleepWithAbort } from '../scheduler';
 import { withProviderCallExecutionContext } from '../scheduler/providerCallExecutionContext';
 import { type ProviderCallQueue, ProviderGroupedCallQueue } from '../scheduler/providerCallQueue';
 import { generatePrompts } from '../suggestions';
@@ -133,7 +133,7 @@ import type {
   Vars,
   VarValue,
 } from '../types/index';
-import type { InternalEvaluateOptions } from '../types/internal';
+import type { EvaluationTaskEvent, InternalEvaluateOptions } from '../types/internal';
 import type { CallApiContextParams } from '../types/providers';
 import type {
   EvaluationRecord,
@@ -1869,6 +1869,8 @@ interface ProcessEvalStepOptions {
   precomputedRows?: EvaluateResult[];
   providerCallQueue?: ProviderCallQueue;
   shouldSkipStaleRows?: () => boolean;
+  skipRowProcessing?: boolean;
+  onStage?: (stage: 'provider' | 'grading') => void;
 }
 
 interface GroupedRows {
@@ -2146,6 +2148,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
   private readonly comparisonProviders = new Map<string, ComparisonProviders>();
   private readonly currentResultKeys = new Set<string>();
   private readonly pendingProgressUpdates = new Set<string>();
+  private readonly taskProgress = new Map<
+    string,
+    { startedAt: string; attempt: number; maxAttempts: number }
+  >();
+  private lastTaskFinishedAt?: number;
+  private taskIntervalWaitMs = 0;
   private readonly retryErrorResultIds = new Set(
     cliState.retryMode ? cliState._retryErrorResultIds : [],
   );
@@ -2329,6 +2337,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       latencyMs: row.latencyMs,
       ...(error && { error }),
       phase: options.update ? 'update' : 'result',
+      ...this.taskProgress.get(getResultIndexKey(row)),
       ...(provisional && { provisional: true }),
     });
   }
@@ -2457,6 +2466,8 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       precomputedRows,
       providerCallQueue,
       shouldSkipStaleRows,
+      skipRowProcessing = false,
+      onStage,
     }: ProcessEvalStepOptions,
     context: EvalProcessingContext,
   ) {
@@ -2471,9 +2482,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
             onRowsReady,
             providerCallQueue,
             testSuite: context.testSuite,
+            onStage,
           }));
 
-        if (!deferGrading) {
+        if (!deferGrading && !skipRowProcessing) {
           await this.processEvalRows(evalStep, index, rows, shouldSkipStaleRows, context);
         }
         return rows;
@@ -2489,12 +2501,14 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       onRowsReady,
       providerCallQueue,
       testSuite,
+      onStage,
     }: {
       deferGrading: boolean;
       deferredGradingAbortSignal?: AbortSignal;
       onRowsReady?: () => void;
       providerCallQueue?: ProviderCallQueue;
       testSuite: TestSuite;
+      onStage?: (stage: 'provider' | 'grading') => void;
     },
   ) {
     const beforeEachOut = await runExtensionHook(testSuite.extensions, 'beforeEach', {
@@ -2508,7 +2522,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
         deferGrading,
         providerCallQueue: deferGrading ? providerCallQueue : undefined,
       },
-      { abortSignal: deferredGradingAbortSignal, pauseSignal: this.options.pauseSignal },
+      { abortSignal: deferredGradingAbortSignal, pauseSignal: this.options.pauseSignal, onStage },
     );
     onRowsReady?.();
     return rows;
@@ -2644,14 +2658,187 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     processOptions: Pick<ProcessEvalStepOptions, 'deferGrading' | 'providerCallQueue'>,
     context: EvalProcessingContext,
   ) {
-    const { deferGrading = false, providerCallQueue } = processOptions;
+    const maxAttempts = (this.options.taskRetries ?? 0) + 1;
+    const intervalMs = this.options.taskIntervalMs ?? 0;
+    const key = getResultIndexKey(evalStep);
+    let attempt = 1;
+    let startedAt: string | undefined;
+    const emit = (
+      phase: EvaluationTaskEvent['phase'],
+      details: Partial<Pick<EvaluationTaskEvent, 'stage' | 'error' | 'waitMs'>> = {},
+    ) => {
+      this.options.onTaskEvent?.({
+        phase,
+        timestamp: new Date().toISOString(),
+        startedAt,
+        completed: context.numComplete,
+        total: context.runEvalOptionsLength,
+        testIndex: evalStep.testIdx,
+        promptIndex: evalStep.promptIdx,
+        attempt,
+        maxAttempts,
+        ...details,
+      });
+    };
+    if (intervalMs > 0 && this.lastTaskFinishedAt !== undefined) {
+      const waitMs = Math.max(0, Math.ceil(intervalMs - (Date.now() - this.lastTaskFinishedAt)));
+      if (waitMs > 0) {
+        emit('wait', { waitMs });
+        const waitStartedAt = Date.now();
+        try {
+          await sleepWithAbort(waitMs, evalStep.abortSignal);
+        } finally {
+          this.taskIntervalWaitMs += Date.now() - waitStartedAt;
+        }
+      }
+    }
+    evalStep.abortSignal?.throwIfAborted();
+    startedAt = new Date().toISOString();
+    try {
+      for (attempt = 1; attempt <= maxAttempts; attempt++) {
+        this.taskProgress.set(key, { startedAt, attempt, maxAttempts });
+        emit('start');
+        emit('stage', { stage: 'beforeEach' });
+        const onStage = this.options.onTaskEvent
+          ? (stage: 'provider' | 'grading') => emit('stage', { stage })
+          : undefined;
+        if (maxAttempts === 1) {
+          return await this.processEvalStepAttemptWithTimeout(
+            evalStep,
+            index,
+            { ...processOptions, onStage },
+            context,
+          );
+        }
+
+        const outcome = await this.runRetryableTaskAttempt(
+          evalStep,
+          index,
+          context,
+          onStage,
+          attempt,
+        );
+        const failed = outcome.timeout || outcome.rows.some((row) => !row.success);
+        if (failed && attempt < maxAttempts) {
+          evalStep.abortSignal?.throwIfAborted();
+          const error =
+            outcome.timeout?.message ||
+            outcome.rows.find((row) => !row.success)?.error ||
+            outcome.rows.find((row) => !row.success)?.gradingResult?.reason ||
+            'Task failed';
+          emit('retry', { error });
+          continue;
+        }
+        if (outcome.timeout) {
+          await this.addEvalStepTimeoutResult(
+            evalStep,
+            index,
+            outcome.timeout.timeoutMs,
+            outcome.timeout,
+            context,
+          );
+          return;
+        }
+        return await this.processEvalStep(
+          evalStep,
+          index,
+          { precomputedRows: outcome.rows },
+          context,
+        );
+      }
+    } finally {
+      this.taskProgress.delete(key);
+      if (intervalMs > 0) {
+        this.lastTaskFinishedAt = Date.now();
+      }
+    }
+  }
+
+  private async runRetryableTaskAttempt(
+    evalStep: RunEvalOptions,
+    index: number,
+    context: EvalProcessingContext,
+    onStage: ProcessEvalStepOptions['onStage'],
+    attempt: number,
+  ): Promise<{ rows: EvaluateResult[]; timeout?: Error & { timeoutMs: number } }> {
+    const timeoutMs = context.options.timeoutMs || getEvalTimeoutMs();
+    const controller = new AbortController();
+    const step = {
+      ...evalStep,
+      abortSignal: evalStep.abortSignal
+        ? AbortSignal.any([evalStep.abortSignal, controller.signal])
+        : controller.signal,
+    };
+    let timer: NodeJS.Timeout | undefined;
+    let timeout: (Error & { timeoutMs: number }) | undefined;
+    const clearTimer = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const run = () =>
+      this.processEvalStep(
+        step,
+        index,
+        {
+          skipRowProcessing: true,
+          onRowsReady: clearTimer,
+          onStage,
+        },
+        context,
+      );
+    try {
+      // A retry must make a fresh provider call even when the first response was cached.
+      const work = attempt > 1 ? withCacheEnabled(false, run) : run();
+      const rows =
+        timeoutMs > 0
+          ? await Promise.race([
+              work,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                  timeout = Object.assign(new Error(`Evaluation timed out after ${timeoutMs}ms`), {
+                    timeoutMs,
+                  });
+                  reject(timeout);
+                  controller.abort(timeout);
+                }, timeoutMs);
+              }),
+            ])
+          : await work;
+      if (timeout) {
+        return { rows: [], timeout };
+      }
+      evalStep.test = step.test;
+      return { rows };
+    } catch (error) {
+      if (timeout) {
+        return { rows: [], timeout };
+      }
+      evalStep.abortSignal?.throwIfAborted();
+      const row = createEvalStepTimeoutResult(evalStep, evalStep.test, 0, error);
+      row.error = error instanceof Error ? error.message : String(error);
+      row.latencyMs = 0;
+      return { rows: [row] };
+    } finally {
+      clearTimer();
+    }
+  }
+
+  private async processEvalStepAttemptWithTimeout(
+    evalStep: RunEvalOptions,
+    index: number,
+    processOptions: Pick<ProcessEvalStepOptions, 'deferGrading' | 'providerCallQueue' | 'onStage'>,
+    context: EvalProcessingContext,
+  ) {
+    const { deferGrading = false, providerCallQueue, onStage } = processOptions;
     const timeoutMs = context.options.timeoutMs || getEvalTimeoutMs();
 
     if (timeoutMs <= 0) {
       return await this.processEvalStep(
         evalStep,
         index,
-        { deferGrading, providerCallQueue },
+        { deferGrading, providerCallQueue, onStage },
         context,
       );
     }
@@ -2682,6 +2869,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
             deferGrading,
             onRowsReady: clearEvalStepTimeout,
             providerCallQueue,
+            onStage,
             shouldSkipStaleRows: () => didTimeout,
           },
           context,
@@ -3825,7 +4013,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     usesConversationVar: boolean;
     varNames: Set<string>;
   }) {
-    const totalEvalTimeMs = Date.now() - startTime;
+    const totalEvalTimeMs = Math.max(0, Date.now() - startTime - this.taskIntervalWaitMs);
     this.store.setDurationMs(totalEvalTimeMs);
 
     const assertionStats = getAssertionTelemetryStats(prompts, assertionTypes);
@@ -3987,7 +4175,7 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
       providers: runEvalOptions.map((evalOption) => evalOption.provider),
       tests,
     });
-    concurrency = concurrencySettings.concurrency;
+    concurrency = this.options.taskIntervalMs ? 1 : concurrencySettings.concurrency;
     const { usesConversationVar } = concurrencySettings;
 
     const processingContext: EvalProcessingContext = {
@@ -4069,7 +4257,12 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     }
     const hasEvalStepTimeout = (options.timeoutMs || getEvalTimeoutMs()) > 0;
     const shouldGroupGradingByProvider =
-      concurrency === 1 && !hasEvalStepTimeout && !usesConversationVar;
+      concurrency === 1 &&
+      !hasEvalStepTimeout &&
+      !usesConversationVar &&
+      !this.options.taskRetries &&
+      !this.options.taskIntervalMs &&
+      !this.options.onTaskEvent;
 
     // Print info messages before starting progress bar
     if (!this.options.silent) {

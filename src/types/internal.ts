@@ -13,6 +13,24 @@ export interface EvaluationProgressEvent {
   error?: string;
   phase: 'result' | 'update';
   provisional?: boolean;
+  startedAt?: string;
+  attempt?: number;
+  maxAttempts?: number;
+}
+
+export interface EvaluationTaskEvent {
+  phase: 'start' | 'stage' | 'retry' | 'wait';
+  timestamp: string;
+  startedAt?: string;
+  completed: number;
+  total: number;
+  testIndex: number;
+  promptIndex: number;
+  attempt: number;
+  maxAttempts: number;
+  stage?: 'beforeEach' | 'provider' | 'grading';
+  error?: string;
+  waitMs?: number;
 }
 
 /**
@@ -23,6 +41,9 @@ export interface EvaluationProgressEvent {
 export type InternalEvaluateOptions = EvaluateOptions & {
   /** Receives completed results during evaluation. Used by the CLI progress reporter. */
   onProgressEvent?: (event: EvaluationProgressEvent) => void;
+  onTaskEvent?: (event: EvaluationTaskEvent) => void;
+  taskRetries?: number;
+  taskIntervalMs?: number;
   eventSource?: EventSource;
   /** CLI-owned graceful pause; ordinary caller cancellation retains its error rows. */
   pauseSignal?: AbortSignal;

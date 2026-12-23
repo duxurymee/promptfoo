@@ -23,7 +23,10 @@ import { cloudConfig } from '../globalConfig/cloud';
 import logger, { getLogLevel } from '../logger';
 import { runDbMigrations } from '../migrate';
 import Eval from '../models/eval';
-import { formatEvaluationProgressEvent } from '../progress/streamProgress';
+import {
+  formatEvaluationProgressEvent,
+  formatEvaluationTaskEvent,
+} from '../progress/streamProgress';
 import { providerRegistry } from '../providers/providerRegistry';
 import { neverGenerateRemote } from '../redteam/remoteGeneration';
 import { createShareableUrl, isSharingEnabled } from '../share';
@@ -667,7 +670,11 @@ async function doEvalWithEnv(
         commandLineOptions?.maxConcurrency ??
         evaluateOptions.maxConcurrency);
 
-    if (delay > 0) {
+    if ((cmdObj.taskInterval ?? 0) > 0) {
+      maxConcurrency = 1;
+      cliState.maxConcurrency = 1;
+      logger.info('Running at concurrency=1 because a task interval was requested.');
+    } else if (delay > 0) {
       maxConcurrency = 1;
       // Also limit Python workers to 1 when delay is set (no point having more workers than concurrency)
       cliState.maxConcurrency = 1;
@@ -971,8 +978,11 @@ async function doEvalWithEnv(
 
       ret = await evaluate(testSuite, evalRecord, {
         ...options,
+        taskRetries: cmdObj.taskRetries,
+        taskIntervalMs: cmdObj.taskInterval === undefined ? undefined : cmdObj.taskInterval * 1000,
         ...(cmdObj.streamProgress && {
           onProgressEvent: (event) => logger.info(formatEvaluationProgressEvent(event)),
+          onTaskEvent: (event) => logger.info(formatEvaluationTaskEvent(event)),
         }),
         restorePromptColumns: Boolean(resumeEval),
         filterRange: hasScenarios || resumeEval ? filterRange : undefined,
@@ -1089,7 +1099,11 @@ async function doEvalWithEnv(
     );
 
     const isRedteam = Boolean(config.redteam);
-    const duration = Math.round((Date.now() - startTime) / 1000);
+    const duration = Math.round(
+      (cmdObj.taskInterval && evalRecord.evaluationDurationMs !== undefined
+        ? evalRecord.evaluationDurationMs
+        : Date.now() - startTime) / 1000,
+    );
     const tracker = TokenUsageTracker.getInstance();
 
     // Check if scan was aborted due to target error (efficient DB query, not loading all results)

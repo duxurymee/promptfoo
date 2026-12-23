@@ -91,6 +91,8 @@ export function evalCommand(
     )
     .option('--repeat <number>', 'Number of times to run each test (default: 1)')
     .option('--delay <number>', 'Delay between each test (in milliseconds) (default: 0)')
+    .option('--task-retries <number>', 'Additional attempts for failed tasks (default: 0)')
+    .option('--task-interval <seconds>', 'Wait between completed tasks in seconds; runs serially')
     .option('--no-cache', 'Do not read or write results to disk cache')
     .option('--remote', 'Force remote inference wherever possible (used for red teams)', false)
     .option(

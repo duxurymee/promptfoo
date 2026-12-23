@@ -1325,7 +1325,9 @@ export async function runEvalInternal(
     providerCallQueue,
     rateLimitRegistry,
   }: RunEvalOptions,
-  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> = {
+  orchestrationOptions: Pick<InternalEvaluateOptions, 'abortSignal' | 'pauseSignal'> & {
+    onStage?: (stage: 'provider' | 'grading') => void;
+  } = {
     abortSignal,
   },
 ): Promise<EvaluateResult[]> {
@@ -1401,6 +1403,7 @@ export async function runEvalInternal(
       withTestCaseSpan(
         executionTraceContext?.rootSpan,
         async () => {
+          orchestrationOptions.onStage?.('provider');
           const providerCall = await callProviderForRunEval({
             abortSignal,
             pauseSignal: orchestrationOptions.pauseSignal,
@@ -1472,6 +1475,9 @@ export async function runEvalInternal(
           invariant(ret.tokenUsage, 'This is always defined, just doing this to shut TS up');
 
           trackProviderUsage(provider, response);
+          if (!response.error && response.output != null) {
+            orchestrationOptions.onStage?.('grading');
+          }
           await applyRunEvalResponseOutcome({
             abortSignal,
             deferredGradingAbortSignal: orchestrationOptions.abortSignal,
