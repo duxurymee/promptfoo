@@ -91,7 +91,7 @@ describeEvaluator('task retries and intervals', () => {
       total: 2,
       waitMs: expect.any(Number),
     });
-    expect(formatEvaluationTaskEvent(wait)).toMatch(/^\[1\/2\] WAIT at=\S+ wait=\d+ms$/);
+    expect(formatEvaluationTaskEvent(wait)).toMatch(/^WAIT at=\S+ wait=\d+ms$/);
   });
 
   it('retries a timed out attempt without persisting the stale result', async () => {

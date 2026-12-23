@@ -35,7 +35,7 @@ export function formatEvaluationProgressEvent(event: EvaluationProgressEvent): s
 
 export function formatEvaluationTaskEvent(event: EvaluationTaskEvent): string {
   if (event.phase === 'wait') {
-    return `[${event.completed}/${event.total}] WAIT at=${event.timestamp} wait=${event.waitMs}ms`;
+    return `WAIT at=${event.timestamp} wait=${event.waitMs}ms`;
   }
   return [
     `[${event.completed}/${event.total}]`,
