@@ -70,13 +70,28 @@ describeEvaluator('task retries and intervals', () => {
     };
     const record = await Eval.create({}, suite.prompts, { id: randomUUID() });
     const startedAt = Date.now();
-    await evaluate(suite, record, { taskIntervalMs: 150, timeoutMs: 100, cache: false });
+    const onTaskEvent = vi.fn();
+    await evaluate(suite, record, {
+      taskIntervalMs: 150,
+      timeoutMs: 100,
+      cache: false,
+      onTaskEvent,
+    });
     const elapsedMs = Date.now() - startedAt;
     const summary = await record.toEvaluateSummary();
     expect(starts).toHaveLength(2);
     expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(140);
     expect(summary.stats).toMatchObject({ successes: 2, errors: 0 });
     expect(summary.stats.evaluationDurationMs).toBeLessThan(elapsedMs - 120);
+    const wait = onTaskEvent.mock.calls.find(([event]) => event.phase === 'wait')?.[0];
+    expect(wait).toEqual({
+      phase: 'wait',
+      timestamp: expect.any(String),
+      completed: 1,
+      total: 2,
+      waitMs: expect.any(Number),
+    });
+    expect(formatEvaluationTaskEvent(wait)).toMatch(/^\[1\/2\] WAIT at=\S+ wait=\d+ms$/);
   });
 
   it('retries a timed out attempt without persisting the stale result', async () => {

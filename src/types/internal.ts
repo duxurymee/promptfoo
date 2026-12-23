@@ -18,20 +18,23 @@ export interface EvaluationProgressEvent {
   maxAttempts?: number;
 }
 
-export interface EvaluationTaskEvent {
-  phase: 'start' | 'stage' | 'retry' | 'wait';
+export type EvaluationTaskEvent = {
   timestamp: string;
-  startedAt?: string;
   completed: number;
   total: number;
-  testIndex: number;
-  promptIndex: number;
-  attempt: number;
-  maxAttempts: number;
-  stage?: 'beforeEach' | 'provider' | 'grading';
-  error?: string;
-  waitMs?: number;
-}
+} & (
+  | { phase: 'wait'; waitMs: number }
+  | {
+      phase: 'start' | 'stage' | 'retry';
+      startedAt?: string;
+      testIndex: number;
+      promptIndex: number;
+      attempt: number;
+      maxAttempts: number;
+      stage?: 'beforeEach' | 'provider' | 'grading';
+      error?: string;
+    }
+);
 
 /**
  * Internal orchestration metadata that should not be accepted from reusable

@@ -2664,8 +2664,10 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     let attempt = 1;
     let startedAt: string | undefined;
     const emit = (
-      phase: EvaluationTaskEvent['phase'],
-      details: Partial<Pick<EvaluationTaskEvent, 'stage' | 'error' | 'waitMs'>> = {},
+      phase: 'start' | 'stage' | 'retry',
+      details: Partial<
+        Pick<Exclude<EvaluationTaskEvent, { phase: 'wait' }>, 'stage' | 'error'>
+      > = {},
     ) => {
       this.options.onTaskEvent?.({
         phase,
@@ -2683,7 +2685,13 @@ class Evaluator<TEvaluation extends EvaluationRecord, TResult extends Evaluation
     if (intervalMs > 0 && this.lastTaskFinishedAt !== undefined) {
       const waitMs = Math.max(0, Math.ceil(intervalMs - (Date.now() - this.lastTaskFinishedAt)));
       if (waitMs > 0) {
-        emit('wait', { waitMs });
+        this.options.onTaskEvent?.({
+          phase: 'wait',
+          timestamp: new Date().toISOString(),
+          completed: context.numComplete,
+          total: context.runEvalOptionsLength,
+          waitMs,
+        });
         const waitStartedAt = Date.now();
         try {
           await sleepWithAbort(waitMs, evalStep.abortSignal);

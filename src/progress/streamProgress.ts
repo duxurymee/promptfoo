@@ -34,6 +34,9 @@ export function formatEvaluationProgressEvent(event: EvaluationProgressEvent): s
 }
 
 export function formatEvaluationTaskEvent(event: EvaluationTaskEvent): string {
+  if (event.phase === 'wait') {
+    return `[${event.completed}/${event.total}] WAIT at=${event.timestamp} wait=${event.waitMs}ms`;
+  }
   return [
     `[${event.completed}/${event.total}]`,
     event.phase.toUpperCase(),
@@ -43,7 +46,6 @@ export function formatEvaluationTaskEvent(event: EvaluationTaskEvent): string {
     `at=${event.timestamp}`,
     ...(event.startedAt ? [`started=${event.startedAt}`] : []),
     ...(event.stage ? [`stage=${event.stage}`] : []),
-    ...(event.waitMs === undefined ? [] : [`wait=${event.waitMs}ms`]),
     ...(event.error ? [`error=${formatProgressError(event.error)}`] : []),
   ].join(' ');
 }
